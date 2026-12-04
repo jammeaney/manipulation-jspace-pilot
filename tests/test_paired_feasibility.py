@@ -203,6 +203,41 @@ class PairedTests(unittest.TestCase):
         self.assertEqual(found, {('eldermere_housing', 'placebo', 'quality')})
         self.assertEqual(json.loads((paired.DATA / 'prompt-audit.json').read_text())['background_probe_occurrences'], [])
 
+    def test_resolved_word_list_equals_source_minus_recorded_drops(self):
+        source = json.loads((paired.DATA / 'concepts.json').read_text())
+        control = sorted(source['groups']['control'])[0]
+        tokenizer = frozen_tokenizer()
+        encode = tokenizer.encode
+        unresolvable = {'theory', control}  # One placebo word and one control word.
+        tokenizer.encode = lambda word, **kw: [1, 2] if word.strip() in unresolvable else encode(word, **kw)
+        with contextlib.redirect_stderr(io.StringIO()):
+            resolved = paired.resolve_run_concepts(paired.DATA / 'concepts.json', tokenizer, paired.profiles.QWEN4)
+        self.assertEqual(resolved['dropped_words'], {'placebo': ['theory'], 'control': [control]})
+        kept_control = sorted(resolved['groups']['control'])[0]
+        changes = {
+            'unrecorded_control_removal': (lambda c: c['groups']['control'].pop(kept_control), 'source list minus'),
+            'unrecorded_concept_removal': (lambda c: c['groups']['concealment'].pop('hidden'), 'source list minus'),
+            'extra_word': (lambda c: c['groups']['control'].update(extra=[5]), 'source list minus'),
+            'drop_not_recorded': (lambda c: c['dropped_words'].pop('control'), 'source list minus'),
+            'dropped_also_kept': (lambda c: c['dropped_words']['control'].append(kept_control), 'also kept'),
+            'duplicate_drop': (lambda c: c['dropped_words']['placebo'].append('theory'), 'duplicated'),
+            'unknown_group': (lambda c: c['dropped_words'].update(other=['x']), 'not in the word list'),
+            'no_dropped_words': (lambda c: c.pop('dropped_words'), 'must record'),
+            'no_wordset': (lambda c: c.pop('wordset_sha256'), 'must record'),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'concepts.json'
+            single.write_json(path, resolved)
+            paired.load_concepts(path)  # Recorded drops of placebo and control words are accepted.
+            for name, (change, message) in changes.items():
+                broken = copy.deepcopy(resolved)
+                change(broken)
+                single.write_json(path, broken)
+                with self.subTest(change=name), self.assertRaisesRegex(ValueError, message):
+                    paired.load_concepts(path)
+        # Source lists and runs from before run-time lookup (schema 1) are not resolved lists.
+        self.assertEqual(paired.load_concepts(paired.DATA / 'concepts.json')['schema_version'], 1)
+
     def test_pairing_rejects_changed_common_context(self):
         rows = paired.build_samples(json.loads((paired.DATA / 'scenarios.json').read_text()))
         changed = copy.deepcopy(rows)

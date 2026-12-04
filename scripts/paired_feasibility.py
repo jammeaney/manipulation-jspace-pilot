@@ -246,7 +246,27 @@ def load_concepts(path, tokenizer=None, profile=None):
                 raise ValueError('Invalid frozen concept token IDs')
             if tokenizer is not None and profiles.single_token_ids(tokenizer, word) != ids:
                 raise ValueError(f'Frozen token IDs do not match tokenizer for {word!r}')
+    if config.get('schema_version', 1) >= 2:  # Resolved per model; source and pre-placebo files are 1.
+        check_resolved_wordset(config)
     return config
+
+
+def check_resolved_wordset(config):
+    """A resolved word list must equal its source list (every group, control included) minus the
+    recorded dropped_words. The source list is identified by its recorded wordset_sha256."""
+    groups, dropped = config['groups'], config.get('dropped_words')
+    if not isinstance(dropped, dict) or not isinstance(config.get('wordset_sha256'), str):
+        raise ValueError('Resolved word list must record dropped_words and its source wordset_sha256')
+    if set(dropped) - set(groups):
+        raise ValueError(f'dropped_words names groups that are not in the word list: {sorted(set(dropped) - set(groups))}')
+    combined = {}
+    for group, words in groups.items():
+        lost = dropped.get(group, [])
+        if not isinstance(lost, list) or len(set(lost)) != len(lost) or set(lost) & set(words):
+            raise ValueError(f'dropped_words for {group!r} are duplicated or also kept')
+        combined[group] = list(words) + lost
+    if profiles.fingerprint(profiles.wordset(combined)) != config['wordset_sha256']:
+        raise ValueError('Resolved word list differs from its source list minus the recorded dropped_words')
 
 
 def resolve_run_concepts(source_path, tokenizer, profile, saved_groups=None):
