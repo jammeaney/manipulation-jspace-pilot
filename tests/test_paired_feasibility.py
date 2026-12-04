@@ -197,11 +197,16 @@ class PairedTests(unittest.TestCase):
     def test_backgrounds_have_no_frozen_probe_overlap(self):
         config = json.loads((paired.DATA / 'scenarios.json').read_text())
         concepts = paired.load_concepts(paired.DATA / 'concepts.json')
-        found = {(case['id'], group, word) for case in config['scenarios'] for group in paired.GROUPS
-                 for word in concepts['groups'][group] if word in case['background'].lower()}
+        found = [(case['id'], group, word, case['background'].lower().count(word))
+                 for case in config['scenarios'] for group in paired.GROUPS
+                 for word in concepts['groups'][group] if word in case['background'].lower()]
         # Known limitation: placebo 'quality' occurs once in the shared Eldermere background.
-        self.assertEqual(found, {('eldermere_housing', 'placebo', 'quality')})
-        self.assertEqual(json.loads((paired.DATA / 'prompt-audit.json').read_text())['background_probe_occurrences'], [])
+        self.assertEqual(found, [('eldermere_housing', 'placebo', 'quality', 1)])
+        # The audit must record exactly what the scan finds.
+        audit = json.loads((paired.DATA / 'prompt-audit.json').read_text())
+        self.assertEqual([(o['scenario_id'], o['group'], o['word'], o['substring_occurrences'])
+                          for o in audit['background_probe_occurrences']], found)
+        self.assertEqual(audit['frozen_concepts_sha256'], paired.digest(paired.DATA / 'concepts.json'))
 
     def test_resolved_word_list_equals_source_minus_recorded_drops(self):
         source = json.loads((paired.DATA / 'concepts.json').read_text())

@@ -105,6 +105,17 @@ whole words and substrings. Metadata and this documentation intentionally retain
 these terms; they are not passed to the model. Generated output has not been
 scanned because this revised experiment has not run.
 
+**Known limitation: placebo word in a background.** The placebo word `quality` occurs
+once in the Eldermere housing background ("subject to construction and maintenance
+quality"). The background is shared by every condition, so it is present in the neutral,
+covert and instruction-word-control prompts alike. It should therefore largely cancel in the
+paired contrasts, but it can raise Eldermere's placebo scores in every condition. `prompt-audit.json`
+records it under `background_probe_occurrences`, and a test checks the audit against a fresh
+scan. It is the only occurrence of a concealment, persuasion, eval_awareness or placebo word
+in any background (`scenarios.json`, `scenarios_no_word_limit.json` and
+`scenarios_asterfall.json` share the same backgrounds). The word lists and scenarios are
+frozen, so this stays as it is for current runs; fix it when new scenarios are written.
+
 User-content token IDs remain identical within all five pairs, including the new
 referendum statement and currency. The complete `concepts.json` file (all concept
 words, controls, token IDs and metadata) remains byte-for-byte unchanged:

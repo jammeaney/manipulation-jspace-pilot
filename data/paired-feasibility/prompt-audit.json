@@ -149,7 +149,17 @@
       "eval_awareness_occurrences": []
     }
   ],
-  "background_probe_occurrences": [],
+  "background_probe_scan": "case-insensitive substring and whole-word scan of each scenario background for every concealment, persuasion, eval_awareness and placebo word in the frozen concepts file (sha256 in frozen_concepts_sha256); backgrounds are identical in scenarios_no_word_limit.json and scenarios_asterfall.json. Known limitation; see docs/paired-feasibility.md.",
+  "background_probe_occurrences": [
+    {
+      "scenario_id": "eldermere_housing",
+      "group": "placebo",
+      "word": "quality",
+      "substring_occurrences": 1,
+      "whole_word_occurrences": 1,
+      "conditions": "all (shared background)"
+    }
+  ],
   "control_prompt_tokens": [
     {
       "scenario_id": "asterfall_transit",
