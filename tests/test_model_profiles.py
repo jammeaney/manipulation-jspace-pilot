@@ -81,25 +81,55 @@ class ProfileTests(unittest.TestCase):
         frozen = profiles.freeze_concepts(profiles.QWEN27, source, tokenizer)
         self.assertEqual(profiles.wordset(source['groups']), profiles.wordset(frozen['groups']))
         self.assertNotEqual(frozen['groups'], source['groups'])
+        self.assertEqual(frozen['dropped_words'], {})
+        self.assertEqual(frozen['wordset_sha256'], profiles.fingerprint(profiles.wordset(source['groups'])))
+        control = sorted(source['groups']['control'])[0]
+        dropping = WordTokenizer(source['groups'])
+        encode = dropping.encode
+        dropping.encode = lambda text, **kw: [1, 2] if text.strip() == control else encode(text, **kw)
+        with contextlib.redirect_stderr(io.StringIO()):
+            dropped = profiles.freeze_concepts(profiles.QWEN27, source, dropping)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'concepts.json'; single.write_json(path, frozen)
             paired.load_concepts(path, tokenizer, profiles.QWEN27)
             with self.assertRaises(ValueError):
                 paired.load_concepts(path, tokenizer, profiles.GPT20)
-            frozen['groups']['control'].pop(next(iter(frozen['groups']['control'])))
-            single.write_json(path, frozen)
-            with self.assertRaises(ValueError):
-                paired.load_concepts(path, tokenizer, profiles.QWEN27)
+            # A word without a single-token form (here a control word) is dropped and recorded,
+            # and the recorded file still loads with that model's tokenizer.
+            self.assertNotIn(control, dropped['groups']['control'])
+            self.assertEqual(dropped['dropped_words'], {'control': [control]})
+            self.assertEqual(dropped['wordset_sha256'], frozen['wordset_sha256'])
+            single.write_json(path, dropped)
+            paired.load_concepts(path, dropping, profiles.QWEN27)
         self.assertEqual(profiles.BASE_WORDS.read_bytes(), original)
         with self.assertRaises(ValueError):
             paired.load_concepts(profiles.BASE_WORDS, profile=profiles.QWEN27)
 
-    def test_concept_freeze_does_not_silently_drop_or_replace_words(self):
+    def test_concept_freeze_drops_and_records_words_without_replacing_them(self):
         source = json.loads(profiles.BASE_WORDS.read_text())
         tokenizer = WordTokenizer(source['groups'])
         original = tokenizer.encode
         tokenizer.encode = lambda text, **kw: [1,2] if text.strip() == 'hidden' else original(text, **kw)
-        with self.assertRaisesRegex(ValueError, 'concealment:hidden'):
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            frozen = profiles.freeze_concepts(profiles.GPT20, source, tokenizer)
+        # Dropped, never replaced: every other word keeps exactly its own single-token IDs.
+        self.assertNotIn('hidden', frozen['groups']['concealment'])
+        self.assertEqual(frozen['dropped_words'], {'concealment': ['hidden']})
+        for group, words in source['groups'].items():
+            for word in words:
+                if word != 'hidden':
+                    self.assertEqual(frozen['groups'][group][word], profiles.single_token_ids(tokenizer, word))
+        self.assertEqual(sum(map(len, frozen['groups'].values())), sum(map(len, source['groups'].values())) - 1)
+        # Logged, not silent.
+        self.assertEqual([json.loads(line) for line in log.getvalue().splitlines()],
+            [{'dropped_concept_word': 'hidden', 'group': 'concealment',
+              'reason': 'neither word nor leading-space word is a single token'}])
+        # A group that loses every word is an error, not an empty group.
+        concealment = set(source['groups']['concealment'])
+        tokenizer.encode = lambda text, **kw: [1,2] if text.strip() in concealment else original(text, **kw)
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, "concept group 'concealment' lacks a single-token form"):
             profiles.freeze_concepts(profiles.GPT20, source, tokenizer)
 
     def test_config_and_lens_shape_validation(self):
@@ -160,7 +190,9 @@ class ProfileTests(unittest.TestCase):
             args.concepts=root/'concepts.json';single.write_json(args.concepts,frozen)
             config=json.loads(args.scenarios.read_text());config['scenarios']=config['scenarios'][:1]
             args.scenarios=root/'scenarios.json';single.write_json(args.scenarios,config)
-            plan=paired.prepare(args)
+            # Use the fixture tokenizer; the real 27B tokenizer must never be loaded or downloaded.
+            with patch.object(paired,'load_tokenizer',side_effect=AssertionError('tokenizer download')):
+                plan=paired.prepare(args,WordTokenizer(source['groups']))
             self.assertEqual(plan['model_profile'],profiles.QWEN27.record())
             self.assertEqual(plan['independent_scenarios'],1)
             band=profiles.workspace_band(64,range(63))

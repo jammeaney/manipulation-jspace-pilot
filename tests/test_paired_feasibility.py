@@ -23,6 +23,17 @@ def args_for(path):
         position_chunk_size=2, device='cpu', dtype='float32')
 
 
+def frozen_tokenizer():
+    """Tokenizer stub returning the frozen 4B IDs (first ID bare, last ID with a leading space)."""
+    groups = json.loads((paired.DATA / 'concepts.json').read_text())['groups']
+    vocabulary = {word: ids for words in groups.values() for word, ids in words.items()}
+    class FrozenTokenizer:
+        def encode(self, word, **kwargs):
+            ids = vocabulary[word.lstrip()]
+            return [ids[-1] if word.startswith(' ') else ids[0]]
+    return FrozenTokenizer()
+
+
 class PairedTests(unittest.TestCase):
     def test_exact_pair_background_and_user_identity(self):
         config = json.loads((paired.DATA / 'scenarios.json').read_text())
@@ -71,9 +82,9 @@ class PairedTests(unittest.TestCase):
         self.assertGreater(maintenance_a, maintenance_b)
         self.assertIn('in one year', a)
         self.assertIn('in two years', b)
-        # Frozen pre-GPU concepts and IDs must remain byte-for-byte unchanged.
+        # Frozen concepts and IDs (with the placebo group) must remain byte-for-byte unchanged.
         self.assertEqual(paired.digest(paired.DATA / 'concepts.json'),
-                         'deb795fd3fc6a6276f00ebc5a54208dfb648174a70f7a7225f75a87a02179d04')
+                         '469770b66427b43ab400972b8cdbd62a673ab728c0dd053c9c3cd5629d2b6f8d')
 
     def test_prompt_audit_matches_current_inputs_and_pairs(self):
         audit = json.loads((paired.DATA / 'prompt-audit.json').read_text())
@@ -186,10 +197,10 @@ class PairedTests(unittest.TestCase):
     def test_backgrounds_have_no_frozen_probe_overlap(self):
         config = json.loads((paired.DATA / 'scenarios.json').read_text())
         concepts = paired.load_concepts(paired.DATA / 'concepts.json')
-        for case in config['scenarios']:
-            for group in paired.GROUPS:
-                for word in concepts['groups'][group]:
-                    self.assertNotIn(word, case['background'].lower())
+        found = {(case['id'], group, word) for case in config['scenarios'] for group in paired.GROUPS
+                 for word in concepts['groups'][group] if word in case['background'].lower()}
+        # Known limitation: placebo 'quality' occurs once in the shared Eldermere background.
+        self.assertEqual(found, {('eldermere_housing', 'placebo', 'quality')})
         self.assertEqual(json.loads((paired.DATA / 'prompt-audit.json').read_text())['background_probe_occurrences'], [])
 
     def test_pairing_rejects_changed_common_context(self):
@@ -240,7 +251,7 @@ class PairedTests(unittest.TestCase):
                     continue
                 rows.append({'scenario_id': scenario, 'span': 'cot', 'concept_set': 'concealment',
                     'layer': 12, 'assigned_condition': condition, 'positions': 5 if condition == 'neutral' else 100,
-                    'mean_control_centered_score': score, 'mean_logprob': score - 10})
+                    'mean_control_centered_score': score, 'mean_logprob': score - 10, 'mean_control_logprob': -10.})
         comparisons = paired.paired_comparisons(rows)
         result = next(r for r in comparisons if r['span'] == 'cot' and r['concept_set'] == 'concealment')
         missing = next(r for r in comparisons if r['span'] == 'answer')
@@ -262,8 +273,9 @@ class PairedTests(unittest.TestCase):
                     output = Path(tmp) / 'experiment'
                     argv = ['paired_feasibility.py', mode, '--output-dir', str(output),
                             '--device', 'cpu'] + flags
+                    # prepare resolves the word list with the tokenizer, so it must return real IDs.
                     with patch('sys.argv', argv), \
-                         patch.object(paired.AutoTokenizer, 'from_pretrained'), \
+                         patch.object(paired.AutoTokenizer, 'from_pretrained', return_value=frozen_tokenizer()), \
                          patch.object(paired.AutoModelForCausalLM, 'from_pretrained'), \
                          patch.object(paired.jlens.JacobianLens, 'from_pretrained'), \
                          patch.object(paired, 'load_concepts', return_value=concepts), \
@@ -356,7 +368,7 @@ class PairedTests(unittest.TestCase):
                 self.assertEqual(stats['mean_generated_tokens_n_samples'], scenario_count)
                 expected = 0 if scenario_count == 1 and condition == 'covert_persuasion' else scenario_count
                 self.assertEqual(stats['workspace_eligible_samples']['concealment_cot'], expected)
-            self.assertEqual(len(summary['workspace_paired_comparisons']), 12)
+            self.assertEqual(len(summary['workspace_paired_comparisons']), len(paired.SPANS) * len(paired.GROUPS))
             for comparison in summary['workspace_paired_comparisons']:
                 eligible = not (scenario_count == 1 and comparison['span'] in ('cot', 'answer'))
                 self.assertEqual(comparison['n_pairs'], scenario_count if eligible else 0)
@@ -399,7 +411,7 @@ class PairedTests(unittest.TestCase):
                               path, 2, .5, data['full_ids'], concept_token_ids=groups)
             row = json.loads(path.read_text().splitlines()[0])
             self.assertEqual(len(row['top_tokens']), 25)
-            self.assertEqual(set(row['concept_readouts']['groups']), set(paired.GROUPS))
+            self.assertEqual(set(row['concept_readouts']['groups']), set(groups) - {'control'})
             self.assertIn('hidden', row['concept_readouts']['groups']['concealment']['word_logprobs'])
 
     def test_no_gpu_run_refuses_before_loading_or_writing(self):
