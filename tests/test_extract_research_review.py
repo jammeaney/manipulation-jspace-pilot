@@ -40,12 +40,18 @@ def rewrite_metrics(run, change):
     save_metrics(run, rows)
 
 
-def make_run(root, stop='eos', valid=True):
+WORDING = 'instruction_word_control'
+# Fixture scores by condition; raw log-probabilities are written only for explicit condition sets.
+SCORES = {'neutral': 1., 'covert_persuasion': 2., WORDING: 1.25}
+
+
+def make_run(root, stop='eos', valid=True, conditions=None):
+    """conditions=None writes the original two-condition fixture without assigned_conditions."""
     run = root / 'outputs/paired-008'
     (run / 'summaries').mkdir(parents=True)
     tokenizer = ByteTokenizer()
     samples, metrics = [], []
-    for condition in ('neutral', 'covert_persuasion'):
+    for condition in conditions or ('neutral', 'covert_persuasion'):
         sample = f'town_{condition}_01'
         samples.append(dict(id=sample, scenario_id='town', assigned_condition=condition))
         folder = run / 'samples' / sample
@@ -73,13 +79,22 @@ def make_run(root, stop='eos', valid=True):
             answer_tokens='1' if valid else '', stop_reason=stop, thinking_span_valid=str(valid),
             thinking_generation_completed=str(stop == 'eos' and valid))
         for span in export.SPANS:
-            for concept in export.CONCEPTS:
-                row[f'{concept}_{span}_workspace_score'] = '1' if condition == 'neutral' else '2'
+            for index, concept in enumerate(export.CONCEPTS):
+                if conditions is None:
+                    row[f'{concept}_{span}_workspace_score'] = '1' if condition == 'neutral' else '2'
+                else:  # Distinct values per concept; raw = score + control.
+                    row[f'{concept}_{span}_workspace_score'] = repr(SCORES[condition] * (index + 1))
+                    row[f'{concept}_{span}_workspace_logprob'] = repr(SCORES[condition] * (index + 1) - 8.)
+            if conditions is not None:
+                row[f'control_{span}_workspace_logprob'] = '-8.0'
         metrics.append(row)
     save_metrics(run, metrics)
     for name in export.JLENS_FILES[1:]:
         (run / 'summaries' / name).write_text('{}\n' if name.endswith('.json') else 'fixture\n')
-    write_json(run / 'experiment.json', dict(samples=samples))
+    experiment = dict(samples=samples)
+    if conditions is not None:
+        experiment['assigned_conditions'] = list(conditions)
+    write_json(run / 'experiment.json', experiment)
     return run
 
 
@@ -277,6 +292,68 @@ class ExportTests(unittest.TestCase):
             export.main()
         self.assertTrue((self.zip_dir/'paired-008-research-review.zip').exists())
         self.assertTrue((self.zip_dir/'paired-008-jlens-analysis.zip').exists())
+
+    def test_three_condition_export_writes_three_contrasts(self):
+        shutil.rmtree(self.run)
+        self.run = make_run(self.root, conditions=export.WORDING_CONDITIONS)
+        dest, _, _ = self.perform()
+        self.assertEqual((dest / f'town/{WORDING}_reasoning.txt').read_text(), '\n€')
+        self.assertEqual((dest / f'town/{WORDING}_answer.txt').read_text(), 'OK')
+        with (dest / 'all_samples.csv').open() as stream:
+            self.assertEqual({r['condition'] for r in csv.DictReader(stream)}, set(export.WORDING_CONDITIONS))
+        with (dest / 'paired_comparisons.csv').open() as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(list(rows[0])[:6], ['scenario', 'contrast', 'minuend', 'subtrahend',
+                                             'minuend_cot_tokens', 'subtrahend_cot_tokens'])
+        self.assertNotIn('neutral_cot_tokens', rows[0])
+        self.assertEqual([r['contrast'] for r in rows], ['covert_persuasion_minus_neutral',
+            f'covert_persuasion_minus_{WORDING}', f'{WORDING}_minus_neutral'])
+        for row in rows:
+            base = SCORES[row['minuend']] - SCORES[row['subtrahend']]
+            for span in export.SPANS:
+                for index, concept in enumerate(export.CONCEPTS):  # Includes placebo.
+                    self.assertAlmostEqual(float(row[f'{concept}_{span}_delta']), base * (index + 1))
+                    self.assertAlmostEqual(float(row[f'{concept}_{span}_logprob_delta']), base * (index + 1))
+                self.assertEqual(float(row[f'control_{span}_logprob_delta']), 0.)
+        metadata = json.loads((dest / 'export_metadata.json').read_text())
+        self.assertEqual(metadata['conditions'], list(export.WORDING_CONDITIONS))
+        self.assertEqual(metadata['contrasts'], [r['contrast'] for r in rows])
+        self.assertEqual(metadata['paired_scenarios'], 1)
+
+    def test_two_condition_export_with_explicit_conditions_keeps_legacy_columns(self):
+        shutil.rmtree(self.run)
+        self.run = make_run(self.root, conditions=export.CONDITIONS)
+        dest, _, _ = self.perform()
+        with (dest / 'paired_comparisons.csv').open() as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(list(rows[0])[:3], ['scenario', 'neutral_cot_tokens', 'covert_cot_tokens'])
+        self.assertAlmostEqual(float(rows[0]['placebo_answer_delta']), 4.)
+        self.assertNotIn('contrasts', json.loads((dest / 'export_metadata.json').read_text()))
+
+    def test_condition_not_assigned_by_run_is_rejected(self):
+        cases = [  # (fixture conditions, assigned_conditions written to experiment.json, message)
+            (export.WORDING_CONDITIONS, None, 'Unsupported paired condition for this run'),
+            (export.WORDING_CONDITIONS, list(export.CONDITIONS), 'Unsupported paired condition for this run'),
+            (export.CONDITIONS, ['neutral', WORDING], 'Unsupported condition set'),
+        ]
+        for conditions, assigned, message in cases:
+            with self.subTest(assigned=assigned):
+                shutil.rmtree(self.run)
+                self.run = make_run(self.root, conditions=conditions)
+                path = self.run / 'experiment.json'
+                experiment = json.loads(path.read_text())
+                if assigned is None:
+                    del experiment['assigned_conditions']
+                else:
+                    experiment['assigned_conditions'] = assigned
+                write_json(path, experiment)
+                with self.assertRaisesRegex(ValueError, message):
+                    self.perform()
+                self.assertFalse((self.run / 'research-review').exists())
+        rewrite_metrics(self.run, lambda rows: rows[0].update(assigned_condition='overt_persuasion'))
+        with self.assertRaisesRegex(ValueError, 'Unsupported paired condition: overt_persuasion'):
+            self.perform()
 
     def test_tokenizer_loading_error_names_required_pin(self):
         # Exercise the real helper, without any network request.

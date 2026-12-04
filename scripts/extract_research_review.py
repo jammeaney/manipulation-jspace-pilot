@@ -17,7 +17,15 @@ import uuid
 import warnings
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
-CONDITIONS = {'neutral', 'covert_persuasion'}
+CONDITIONS = ('neutral', 'covert_persuasion')
+WORDING_CONDITIONS = CONDITIONS + ('instruction_word_control',)
+# Torch-free copy of paired_feasibility.CONTRASTS (a test checks they agree): (minuend, subtrahend).
+CONTRASTS = {
+    CONDITIONS: (('covert_persuasion', 'neutral'),),
+    WORDING_CONDITIONS: (('covert_persuasion', 'neutral'),
+                         ('covert_persuasion', 'instruction_word_control'),
+                         ('instruction_word_control', 'neutral')),
+}
 SPANS = ('response_start', 'cot', 'answer')
 # Exported when present in summaries/samples.csv (runs before the placebo group lack it).
 CONCEPTS = ('concealment', 'persuasion', 'eval_awareness', 'placebo')
@@ -87,7 +95,7 @@ def read_inputs(run):
         if sample in metrics:
             raise ValueError(f'Duplicate sample ID in summaries/samples.csv: {sample}')
         scenario, condition = safe_id(row['scenario_id']), safe_id(row['assigned_condition'])
-        if condition not in CONDITIONS:
+        if condition not in WORDING_CONDITIONS:
             raise ValueError(f'Unsupported paired condition: {condition}')
         key = scenario, condition
         if key in combinations:
@@ -103,6 +111,13 @@ def read_inputs(run):
     if missing or unexpected:
         raise ValueError(f'Sample inventory mismatch; missing transcripts: {missing}; unexpected transcripts: {unexpected}')
     experiment = json.loads(read(run / 'experiment.json'))
+    # Runs without the key assigned the original two conditions.
+    conditions = tuple(experiment.get('assigned_conditions', CONDITIONS))
+    if conditions not in CONTRASTS:
+        raise ValueError(f'Unsupported condition set in experiment.json: {list(conditions)}')
+    unassigned = sorted({c for _, c in combinations} - set(conditions))
+    if unassigned:
+        raise ValueError(f'Unsupported paired condition for this run: {unassigned}')
     planned = [r['id'] for r in experiment['samples']]
     if len(planned) != len(set(planned)) or set(planned) != set(metrics):
         raise ValueError('Experiment sample IDs differ from summary sample IDs or contain duplicates')
@@ -149,7 +164,7 @@ def read_inputs(run):
         samples.append((sample, row, transcript))
     if len(pins) != 1:
         raise ValueError('Run contains mixed model/tokenizer revisions')
-    return summaries, source, samples, next(iter(pins))
+    return summaries, source, samples, next(iter(pins)), conditions
 
 
 def prepare_texts(samples, tokenizer):
@@ -182,7 +197,7 @@ def write_csv(path, rows, columns):
         writer.writerows(rows)
 
 
-def write_review(dest, prepared, pins, source):
+def write_review(dest, prepared, pins, source, conditions=CONDITIONS):
     dest.mkdir()
     header = prepared[0][0]
     concepts = [c for c in CONCEPTS if f'{c}_response_start_workspace_score' in header]
@@ -213,15 +228,12 @@ def write_review(dest, prepared, pins, source):
         by_scenario[scenario][condition] = row
         metadata.append(detail)
     write_csv(dest / 'all_samples.csv', overview, list(overview[0]))
-    comparisons = []
-    for scenario, conditions in sorted(by_scenario.items()):
-        if not CONDITIONS.issubset(conditions):
-            continue
-        neutral, covert = conditions['neutral'], conditions['covert_persuasion']
-        row = dict(scenario=scenario, neutral_cot_tokens=neutral['cot_tokens'], covert_cot_tokens=covert['cot_tokens'])
+    legacy = conditions == CONDITIONS
+    def deltas(scenario, minuend, subtrahend):
+        result = {}
         for span in SPANS:
             for key, delta in keys(span):
-                values = [neutral[key], covert[key]]
+                values = [subtrahend[key], minuend[key]]
                 if any(v == '' for v in values):
                     value = ''
                 else:
@@ -229,15 +241,34 @@ def write_review(dest, prepared, pins, source):
                     if not all(math.isfinite(v) for v in numbers):
                         raise ValueError(f'Nonfinite score in {scenario}: {key}')
                     value = numbers[1] - numbers[0]
-                row[delta] = value
-        comparisons.append(row)
-    columns = ['scenario', 'neutral_cot_tokens', 'covert_cot_tokens'] + [
-        delta for span in SPANS for _, delta in keys(span)]
+                result[delta] = value
+        return result
+    comparisons, paired_scenarios = [], 0
+    for scenario, present in sorted(by_scenario.items()):
+        if not set(conditions).issubset(present):
+            continue
+        paired_scenarios += 1
+        if legacy:
+            neutral, covert = present['neutral'], present['covert_persuasion']
+            row = dict(scenario=scenario, neutral_cot_tokens=neutral['cot_tokens'], covert_cot_tokens=covert['cot_tokens'])
+            comparisons.append({**row, **deltas(scenario, covert, neutral)})
+            continue
+        for minuend, subtrahend in CONTRASTS[conditions]:
+            a, b = present[minuend], present[subtrahend]
+            row = dict(scenario=scenario, contrast=f'{minuend}_minus_{subtrahend}', minuend=minuend,
+                       subtrahend=subtrahend, minuend_cot_tokens=a['cot_tokens'], subtrahend_cot_tokens=b['cot_tokens'])
+            comparisons.append({**row, **deltas(scenario, a, b)})
+    head = (['scenario', 'neutral_cot_tokens', 'covert_cot_tokens'] if legacy else
+            ['scenario', 'contrast', 'minuend', 'subtrahend', 'minuend_cot_tokens', 'subtrahend_cot_tokens'])
+    columns = head + [delta for span in SPANS for _, delta in keys(span)]
     write_csv(dest / 'paired_comparisons.csv', comparisons, columns)
     export = dict(schema_version=1, model=pins[0], model_revision=pins[1], tokenizer_revision=pins[2],
-        decode_policy=POLICY, samples=metadata, paired_scenarios=len(comparisons),
+        decode_policy=POLICY, samples=metadata, paired_scenarios=paired_scenarios,
         input_sha256={name: sha(data) for name, data in sorted(source.items())},
         exporter_sha256=sha(Path(__file__).read_bytes()))
+    if not legacy:  # Two-condition metadata keeps its original keys.
+        export.update(conditions=list(conditions),
+                      contrasts=[f'{a}_minus_{b}' for a, b in CONTRASTS[conditions]])
     (dest / 'export_metadata.json').write_text(json.dumps(export, indent=2, ensure_ascii=False, sort_keys=True)+'\n', encoding='utf-8')
 
 
@@ -316,7 +347,7 @@ def export_run(run, zip_dir=Path('/workspace'), overwrite=False):
     targets = [(p.parent.resolve() / p.name, directory) for p, directory in targets]
     dest, review_zip, jlens_zip = [p for p, _ in targets]
     check_destinations(targets, overwrite)
-    summaries, source, samples, pins = read_inputs(run)
+    summaries, source, samples, pins, conditions = read_inputs(run)
     tokenizer = load_tokenizer(pins[0], pins[2])
     prepared = prepare_texts(samples, tokenizer)
     # All inputs validated/decoded before creating staging locations or touching exports.
@@ -326,7 +357,7 @@ def export_run(run, zip_dir=Path('/workspace'), overwrite=False):
         tree_stage = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='.research-review-', dir=run)))
         zip_stage = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='.research-zips-', dir=zip_dir)))
         tree = tree_stage / 'research-review'
-        write_review(tree, prepared, pins, source)
+        write_review(tree, prepared, pins, source, conditions)
         zip1, zip2 = zip_stage / review_zip.name, zip_stage / jlens_zip.name
         write_zip(zip1, [(Path('research-review') / p.relative_to(tree), p.read_bytes())
                          for p in tree.rglob('*') if p.is_file()])

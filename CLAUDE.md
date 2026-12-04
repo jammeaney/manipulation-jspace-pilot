@@ -5,8 +5,9 @@ Tests whether a model's output, chain of thought (CoT) and internal J-lens reado
 persuasion goal. Qwen models answer fictional local-referendum scenarios under different system
 instructions: neutral, covert persuasion, and controls. Covert and neutral J-lens word-list scores
 are compared, mainly at the `response_start` span. This is exploratory work, not a detector.
-Paired runs currently assign only `neutral` and `covert_persuasion`. The control templates
-(`overt_persuasion`, `echo_control`, `instruction_word_control`) are validated but recorded as inactive.
+By default, paired runs assign only `neutral` and `covert_persuasion`. `--instruction-word-control`
+adds `instruction_word_control` as a third condition, with three contrasts (docs/paired-feasibility.md).
+The `overt_persuasion` and `echo_control` templates are validated but inactive.
 
 ## Layout
 - `scripts/model_profiles.py`: pinned model and lens profiles (`--model-config qwen3.5-4b` (default) | `qwen3.6-27b`).

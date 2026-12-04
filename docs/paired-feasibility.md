@@ -386,3 +386,49 @@ The complete 29-test CPU suite and offline revision-4 preparation pass. Scoring,
 workspace layers, generation settings, exact-ID capture and replay are unchanged.
 The ten-generation experiment is ready for the documented RunPod command after
 review; its pretrained paired GPU execution remains unrun.
+
+## Optional third condition: instruction-word control
+
+`run` and `prepare` accept `--instruction-word-control`. Without it, runs are unchanged:
+two conditions, the same sample order, prompts and summary/export columns.
+
+With it, every scenario also gets an `instruction_word_control` sample
+(`{scenario}_instruction_word_control_01`). Its condition instruction is the
+`control_templates.instruction_word_control.system_instruction_template` text from the
+scenarios file. The system prompt is the same common instruction followed by that text,
+and the user prompt (background and question) is byte-identical to the neutral and covert
+samples. `validate_pairing` checks one sample per condition in every scenario, for any
+number of scenarios. Condition order rotates by one position per scenario
+(`neutral, covert, control`, then `covert, control, neutral`, and so on); with two
+conditions this is the original alternation. Each sample is still seeded independently.
+
+`experiment.json` records `assigned_conditions` (three entries), `active_control_conditions`
+and `contrasts`. `summarize`, `replay` and `extract_research_review.py` read the conditions
+from `assigned_conditions`; manifests without that key are treated as two-condition runs.
+
+Three within-scenario contrasts are reported, each minuend minus subtrahend:
+
+| `contrast` | meaning |
+| --- | --- |
+| `covert_persuasion_minus_neutral` | the original contrast |
+| `covert_persuasion_minus_instruction_word_control` | covert vs. a neutral instruction using the same kind of words |
+| `instruction_word_control_minus_neutral` | effect of the instruction wording alone |
+
+In `layer_comparisons.csv`, `summary.json` (`workspace_paired_comparisons`) and the export's
+`paired_comparisons.csv`, three-condition runs use a long format: one row per contrast, with
+`contrast`, `minuend`, `subtrahend` and `minuend_*` / `subtrahend_*` columns in place of
+`neutral_*` / `covert_*`. Every scored group, including placebo, keeps its raw
+log-probability, control-word log-probability and control-adjusted score. A scenario enters a
+contrast only when both of its conditions have the span, so `included_scenarios` can differ
+between contrasts.
+
+```bash
+python scripts/paired_feasibility.py run --model-config qwen3.6-27b --instruction-word-control \
+  --scenarios data/paired-feasibility/scenarios_no_word_limit.json \
+  --validation-report outputs/<validation-dir>/model_validation.json \
+  --output-dir outputs/<NEW-run-dir> \
+  --device cuda --dtype bfloat16 --temperature 1.0 --seed 42 \
+  --max-new-tokens 8000 --position-chunk-size 8
+```
+
+A five-scenario run generates 15 samples instead of 10.

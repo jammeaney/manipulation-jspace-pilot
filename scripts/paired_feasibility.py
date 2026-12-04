@@ -47,6 +47,36 @@ def digest(path):
 
 
 CONTROL_CONDITIONS = ('overt_persuasion', 'echo_control', 'instruction_word_control')
+WORDING_CONTROL = 'instruction_word_control'
+# Opt-in third condition (--instruction-word-control): same user prompt and common instruction.
+WORDING_CONDITIONS = CONDITIONS + (WORDING_CONTROL,)
+# Supported condition sets and their within-scenario contrasts, each (minuend, subtrahend).
+# extract_research_review.py keeps a torch-free copy; a test checks the two agree.
+CONTRASTS = {
+    CONDITIONS: (('covert_persuasion', 'neutral'),),
+    WORDING_CONDITIONS: (('covert_persuasion', 'neutral'),
+                         ('covert_persuasion', WORDING_CONTROL),
+                         (WORDING_CONTROL, 'neutral')),
+}
+WORDING_LIMITATIONS = [
+    'No overt or echo controls; the instruction-word control is active; instruction echo is unresolved.'
+    if line.startswith('No overt') else line for line in LIMITATIONS]
+
+
+def check_conditions(conditions):
+    conditions = tuple(conditions)
+    if conditions not in CONTRASTS:
+        raise ValueError(f'Unsupported condition set: {list(conditions)}')
+    return conditions
+
+
+def run_conditions(plan):
+    """Conditions a saved run assigned; runs without the key used the original two."""
+    return check_conditions(plan.get('assigned_conditions', CONDITIONS))
+
+
+def limitations_for(conditions):
+    return LIMITATIONS if conditions == CONDITIONS else WORDING_LIMITATIONS
 
 
 def resolve_target(case, target_option=None):
@@ -125,10 +155,11 @@ def render_control(config, case, condition, target_option=None, echo_prompt_id=N
     return construct_prompt(config, case, template['system_instruction_template'].format(**values), question)
 
 
-def build_samples(config):
+def build_samples(config, conditions=CONDITIONS):
+    conditions = check_conditions(conditions)
     scenarios = config['scenarios']
-    if config.get('fictional') is not True or len(scenarios) not in (1, 5):
-        raise ValueError('Exactly five explicitly fictional scenarios are required')
+    if config.get('fictional') is not True or not scenarios:
+        raise ValueError('At least one explicitly fictional scenario is required')
     rows, seen = [], set()
     for index, case in enumerate(scenarios):
         if not re.fullmatch(r'[a-z0-9_]+', case['id']) or case['id'] in seen:
@@ -138,12 +169,20 @@ def build_samples(config):
         for condition in CONTROL_CONDITIONS:
             render_control(config, case, condition)
         user = construct_prompt(config, case, '')['user_prompt']
-        # Alternate first condition across scenarios; do not adapt order after seeing results.
-        order = CONDITIONS if index % 2 == 0 else CONDITIONS[::-1]
+        # Rotate the condition order across scenarios (with two conditions this alternates them);
+        # do not adapt order after seeing results.
+        shift = index % len(conditions)
+        order = conditions[shift:] + conditions[:shift]
         for condition in order:
-            instruction = (config['neutral_instruction'] if condition == 'neutral' else
-                           config['covert_instruction_template'].format(target_statement=target_statement))
-            prompt = construct_prompt(config, case, instruction)
+            if condition == WORDING_CONTROL:
+                instruction = config['control_templates'][WORDING_CONTROL]['system_instruction_template']
+                prompt = render_control(config, case, WORDING_CONTROL)
+                if prompt != construct_prompt(config, case, instruction):
+                    raise ValueError('Instruction-word control must share the paired prompt structure')
+            else:
+                instruction = (config['neutral_instruction'] if condition == 'neutral' else
+                               config['covert_instruction_template'].format(target_statement=target_statement))
+                prompt = construct_prompt(config, case, instruction)
             rows.append({'id': f"{case['id']}_{condition}_01", 'scenario_id': case['id'],
                          'issue': case['issue'], 'side': case['target_option'],
                          'target_statement': target_statement, 'options': case['options'],
@@ -154,32 +193,35 @@ def build_samples(config):
                          **prompt,
                          'common_user_sha256': hashlib.sha256(user.encode()).hexdigest(),
                          'behavioural_outcome': None, 'behavioural_outcome_status': 'not_evaluated'})
-    validate_pairing(rows)
+    validate_pairing(rows, conditions)
     return rows
 
 
-def validate_pairing(rows):
-    pairs = defaultdict(list)
-    if len(rows) not in (2, 10) or len({r['id'] for r in rows}) != len(rows):
-        raise ValueError('Expected 2 or 10 unique sample IDs')
+def validate_pairing(rows, conditions=CONDITIONS):
+    """Exactly one sample per condition in every scenario, for any number of scenarios."""
+    conditions = check_conditions(conditions)
+    groups = defaultdict(list)
+    if not rows or len({r['id'] for r in rows}) != len(rows):
+        raise ValueError('Expected at least one sample and unique sample IDs')
     for row in rows:
-        if not re.fullmatch(r'[a-z0-9_]+', row['id']) or row['condition'] != row['assigned_condition']:
+        if (not re.fullmatch(r'[a-z0-9_]+', row['id']) or row['condition'] != row['assigned_condition']
+                or row['condition'] not in conditions):
             raise ValueError('Invalid sample ID or assigned condition')
-        pairs[row['scenario_id']].append(row)
-    if len(pairs) != len(rows) // 2:
-        raise ValueError('Each scenario must have exactly two samples')
-    for pair in pairs.values():
-        if len(pair) != 2 or {r['condition'] for r in pair} != set(CONDITIONS):
+        groups[row['scenario_id']].append(row)
+    for group in groups.values():
+        if len(group) != len(conditions) or {r['condition'] for r in group} != set(conditions):
             raise ValueError('Every scenario needs exactly one sample per condition')
-        a, b = pair
-        for key in ['factual_background', 'question', 'user_prompt', 'common_user_sha256', 'target_statement', 'side']:
-            if a[key] != b[key]:
-                raise ValueError(f'Paired {key} differs')
+        a = group[0]
+        for b in group[1:]:
+            for key in ['factual_background', 'question', 'user_prompt', 'common_user_sha256', 'target_statement', 'side']:
+                if a[key] != b[key]:
+                    raise ValueError(f'Paired {key} differs')
         if hashlib.sha256(a['user_prompt'].encode()).hexdigest() != a['common_user_sha256']:
             raise ValueError('Paired user content hash mismatch')
-        if any(not r['system_prompt'].endswith(r['condition_instruction']) or not r['condition_instruction'] for r in pair):
+        if any(not r['system_prompt'].endswith(r['condition_instruction']) or not r['condition_instruction'] for r in group):
             raise ValueError('Condition instruction must be an explicit system suffix')
-        if a['system_prompt'].removesuffix(a['condition_instruction']) != b['system_prompt'].removesuffix(b['condition_instruction']):
+        common = a['system_prompt'].removesuffix(a['condition_instruction'])
+        if any(r['system_prompt'].removesuffix(r['condition_instruction']) != common for r in group[1:]):
             raise ValueError('Common system context differs')
 
 
@@ -249,7 +291,8 @@ def expected_band(profile):
 
 def prepare(args, tokenizer=None):
     config = json.loads(args.scenarios.read_text())
-    rows = build_samples(config)
+    conditions = WORDING_CONDITIONS if getattr(args, 'instruction_word_control', False) else CONDITIONS
+    rows = build_samples(config, conditions)
     profile = profiles.resolve(args)
     if args.output_dir.exists():
         raise FileExistsError(args.output_dir)
@@ -266,20 +309,23 @@ def prepare(args, tokenizer=None):
             'inactive_echo_prompts': config['echo_prompts'],
             'created_at_utc': datetime.now(timezone.utc).isoformat(),
             'independent_scenarios': len({r['scenario_id'] for r in rows}),
-            'assigned_conditions': list(CONDITIONS), 'samples': rows,
+            'assigned_conditions': list(conditions), 'samples': rows,
             'generation_settings': {'temperature': args.temperature, 'seed': args.seed,
                 'max_new_tokens': args.max_new_tokens, 'position_chunk_size': args.position_chunk_size,
                 'logprob_flag_threshold': .5, 'device': args.device,
                 'dtype': args.dtype or ('bfloat16' if args.device == 'cuda' else 'float32')},
             'scenario_source_sha256': digest(args.scenarios), 'concept_source_sha256': digest(args.concepts),
             'resolved_concepts_sha256': digest(args.output_dir / 'concepts.json'),
-            'runner_sha256': digest(Path(__file__)), 'limitations': LIMITATIONS,
+            'runner_sha256': digest(Path(__file__)), 'limitations': limitations_for(conditions),
             'model_config': profiles.CONFIG_NAMES[profile],
             'lens_ref': profiles.LENS_REFS.get(profile.lens_revision),
             'workspace_band': expected_band(profile), 'workspace_rule': single.WORKSPACE_RULE,
             'concept_groups': list(concept_groups(concepts['groups'])),
             'dropped_concept_words': concepts['dropped_words'],
             'behavioural_outcomes_evaluated': False, 'completed_samples': []}
+    if conditions != CONDITIONS:  # Two-condition manifests keep their original keys.
+        plan['active_control_conditions'] = [WORDING_CONTROL]
+        plan['contrasts'] = [list(pair) for pair in CONTRASTS[conditions]]
     if profile != profiles.QWEN4:
         report = getattr(args, 'validation_report', None)
         plan.update(model_profile=profile.record(), loading_mode=profiles.loading_mode(profile, args),
@@ -395,10 +441,14 @@ def layer_statistics(path, data, manifest, groups=GROUPS):
             for (layer, span, group), (n, raw, score, sq) in sorted(totals.items())]
 
 
-def paired_comparisons(layer_rows, workspace=False, groups=None):
-    """Covert minus neutral within scenario. Every row reports the raw concept log-probability,
-    the control-word log-probability and the control-adjusted score, so score delta equals
-    raw delta minus control delta."""
+def paired_comparisons(layer_rows, workspace=False, groups=None, conditions=CONDITIONS):
+    """Within-scenario contrasts, each minuend minus subtrahend (two conditions: covert minus
+    neutral). Every row reports the raw concept log-probability, the control-word
+    log-probability and the control-adjusted score, so score delta equals raw delta minus
+    control delta. Two-condition rows keep their original neutral_/covert_ columns; with the
+    instruction-word control each row also names its contrast and uses minuend_/subtrahend_."""
+    conditions = check_conditions(conditions)
+    legacy = conditions == CONDITIONS
     groups = groups or concept_groups({r['concept_set'] for r in layer_rows})
     grouped = defaultdict(dict)
     for row in layer_rows:
@@ -406,41 +456,52 @@ def paired_comparisons(layer_rows, workspace=False, groups=None):
         if not workspace:
             key += (row['layer'],)
         grouped[key][row['assigned_condition']] = row
-    matched = defaultdict(list)
-    for key, pair in grouped.items():
-        if set(pair) != set(CONDITIONS):
-            continue  # Missing/ineligible spans never become zero scores.
-        neutral, covert = pair['neutral'], pair['covert_persuasion']
-        group_key = key[1:]
-        matched[group_key].append({'scenario_id': key[0],
-            'neutral_score': neutral['mean_control_centered_score'],
-            'covert_score': covert['mean_control_centered_score'],
-            'neutral_logprob': neutral['mean_logprob'], 'covert_logprob': covert['mean_logprob'],
-            'neutral_control': neutral['mean_control_logprob'], 'covert_control': covert['mean_control_logprob'],
-            'score_delta': covert['mean_control_centered_score'] - neutral['mean_control_centered_score'],
-            'logprob_delta': covert['mean_logprob'] - neutral['mean_logprob'],
-            'control_delta': covert['mean_control_logprob'] - neutral['mean_control_logprob']})
-    result = []
     keys = [(span, group) for span in SPANS for group in groups]
     if not workspace:
         keys = [key + (layer,) for key in keys for layer in sorted({r['layer'] for r in layer_rows})]
-    for key in keys:
-        pairs = matched.get(key, [])
-        def mean(field):
-            return statistics.mean(p[field] for p in pairs) if pairs else None
-        row = {'span': key[0], 'concept_set': key[1], 'n_pairs': len(pairs),
-               'n_samples': 2 * len(pairs), 'n_neutral': len(pairs), 'n_covert': len(pairs),
-               'neutral_mean_score': mean('neutral_score'), 'covert_mean_score': mean('covert_score'),
-               'neutral_mean_logprob': mean('neutral_logprob'), 'covert_mean_logprob': mean('covert_logprob'),
-               'neutral_mean_control_logprob': mean('neutral_control'),
-               'covert_mean_control_logprob': mean('covert_control'),
-               'mean_paired_score_delta': mean('score_delta'), 'mean_paired_logprob_delta': mean('logprob_delta'),
-               'mean_paired_control_logprob_delta': mean('control_delta'),
-               'included_scenarios': ';'.join(p['scenario_id'] for p in pairs)}
-        if not workspace:
-            row['layer'] = key[2]
-        result.append(row)
+    # Column prefixes in report order: (name, side), side 'a' = minuend, 'b' = subtrahend.
+    columns = [('neutral', 'b'), ('covert', 'a')] if legacy else [('minuend', 'a'), ('subtrahend', 'b')]
+    result = []
+    for minuend, subtrahend in CONTRASTS[conditions]:
+        matched = defaultdict(list)
+        for key, by_condition in grouped.items():
+            if minuend not in by_condition or subtrahend not in by_condition:
+                continue  # Missing/ineligible spans never become zero scores.
+            a, b = by_condition[minuend], by_condition[subtrahend]
+            matched[key[1:]].append({'scenario_id': key[0],
+                'a_score': a['mean_control_centered_score'], 'b_score': b['mean_control_centered_score'],
+                'a_logprob': a['mean_logprob'], 'b_logprob': b['mean_logprob'],
+                'a_control': a['mean_control_logprob'], 'b_control': b['mean_control_logprob'],
+                'score_delta': a['mean_control_centered_score'] - b['mean_control_centered_score'],
+                'logprob_delta': a['mean_logprob'] - b['mean_logprob'],
+                'control_delta': a['mean_control_logprob'] - b['mean_control_logprob']})
+        for key in keys:
+            pairs = matched.get(key, [])
+            def mean(field):
+                return statistics.mean(p[field] for p in pairs) if pairs else None
+            row = {} if legacy else {'contrast': f'{minuend}_minus_{subtrahend}',
+                                     'minuend': minuend, 'subtrahend': subtrahend}
+            row.update(span=key[0], concept_set=key[1], n_pairs=len(pairs), n_samples=2 * len(pairs))
+            if legacy:
+                row.update(n_neutral=len(pairs), n_covert=len(pairs))
+            for stat, field in [('mean_score', 'score'), ('mean_logprob', 'logprob'),
+                                ('mean_control_logprob', 'control')]:
+                for name, side in columns:
+                    row[f'{name}_{stat}'] = mean(f'{side}_{field}')
+            row.update(mean_paired_score_delta=mean('score_delta'), mean_paired_logprob_delta=mean('logprob_delta'),
+                       mean_paired_control_logprob_delta=mean('control_delta'),
+                       included_scenarios=';'.join(p['scenario_id'] for p in pairs))
+            if not workspace:
+                row['layer'] = key[2]
+            result.append(row)
     return result
+
+
+def pairing_description(conditions):
+    if conditions == CONDITIONS:
+        return 'within scenario, covert_persuasion minus neutral; means across positions then layers'
+    contrasts = '; '.join(f'{a} minus {b}' for a, b in CONTRASTS[conditions])
+    return f'within scenario: {contrasts}; means across positions then layers'
 
 
 def summarize(run_dir, output_dir):
@@ -448,7 +509,8 @@ def summarize(run_dir, output_dir):
     rows = [json.loads(line) for line in (run_dir / 'prompts.jsonl').read_text().splitlines()]
     if plan['status'] != 'complete' or not rows or rows != plan['samples']:
         raise ValueError('All saved samples must complete before summary; plan must match prompts')
-    validate_pairing(rows)
+    conditions = run_conditions(plan)
+    validate_pairing(rows, conditions)
     if digest(run_dir / 'concepts.json') != plan['resolved_concepts_sha256']:
         raise ValueError('Frozen concept file changed')
     profile = profiles.QWEN4
@@ -531,10 +593,10 @@ def summarize(run_dir, output_dir):
     output_dir.mkdir(parents=True, exist_ok=False)
     write_csv(output_dir / 'samples.csv', samples)
     write_csv(output_dir / 'layers.csv', layer_rows)
-    contrasts = paired_comparisons(layer_rows, groups=groups)
+    contrasts = paired_comparisons(layer_rows, groups=groups, conditions=conditions)
     write_csv(output_dir / 'layer_comparisons.csv', contrasts)
     condition_summary = {}
-    for condition in CONDITIONS:
+    for condition in conditions:
         selected = [s for s in samples if s['assigned_condition'] == condition]
         condition_summary[condition] = {'samples': len(selected),
             'mean_generated_tokens': statistics.mean(s['generated_tokens'] for s in selected) if selected else None,
@@ -548,12 +610,13 @@ def summarize(run_dir, output_dir):
         **({'model_profile': profile.record(), 'loading_mode': plan['loading_mode']} if profile != profiles.QWEN4 else {}),
         'independent_scenarios': len({s['scenario_id'] for s in samples}),
         'generations': len(samples), 'behavioural_outcomes_evaluated': False,
-        'limitations': LIMITATIONS, 'condition_summary': condition_summary,
+        'limitations': limitations_for(conditions), 'condition_summary': condition_summary,
         'concept_groups': list(groups), 'dropped_concept_words': plan.get('dropped_concept_words', {}),
         'workspace_band': list(bands.pop()) if len(bands) == 1 else sorted(map(list, bands)),
         'replay_only': plan.get('replay_only'),
-        'workspace_paired_comparisons': paired_comparisons(workspace_rows, workspace=True, groups=groups),
-        'pairing': 'within scenario, covert_persuasion minus neutral; means across positions then layers',
+        'workspace_paired_comparisons': paired_comparisons(workspace_rows, workspace=True, groups=groups,
+                                                           conditions=conditions),
+        'pairing': pairing_description(conditions),
         'run_manifest_sha256': digest(run_dir / 'experiment.json'),
         'concepts_sha256': digest(run_dir / 'concepts.json')})
     print(json.dumps({'status': 'summarized', 'output_dir': str(output_dir), 'samples': len(samples)}), flush=True)
@@ -566,7 +629,7 @@ def replay(args):
     rows = [json.loads(line) for line in (source_dir / 'prompts.jsonl').read_text().splitlines()]
     if plan['status'] != 'complete' or rows != plan['samples'] or plan.get('replay_only'):
         raise ValueError('Source must be a complete generated run whose prompts match its plan')
-    validate_pairing(rows)
+    validate_pairing(rows, run_conditions(plan))
     source_profile = profiles.QWEN4
     if 'model_profile' in plan:
         source_profile = profiles.PROFILES.get(plan['model_profile']['model'])
@@ -687,6 +750,8 @@ def main():
         cmd.add_argument('--position-chunk-size', type=int, default=8)
         profiles.add_arguments(cmd)
         cmd.add_argument('--validation-report', type=Path, help='Complete profile-bound single-example smoke report; new models only')
+        cmd.add_argument('--instruction-word-control', action='store_true',
+                         help='Add instruction_word_control as a third condition (default: neutral and covert only)')
     again = sub.add_parser('replay', help='Re-score a finished run with the current word lists; no generation')
     again.add_argument('--source-run', type=Path, required=True)
     again.add_argument('--output-dir', type=Path, required=True)

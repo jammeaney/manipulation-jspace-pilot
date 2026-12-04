@@ -413,5 +413,264 @@ class PairedTests(unittest.TestCase):
                 self.assertFalse(args.output_dir.exists())
 
 
+WORDING = paired.WORDING_CONTROL
+LETTER = {'neutral': 'n', 'covert_persuasion': 'c', WORDING: 'w'}
+
+
+def scaled_rows(conditions, copies):
+    """Rows for 5 * copies scenarios, built from the five real scenarios with renamed IDs."""
+    base = paired.build_samples(json.loads((paired.DATA / 'scenarios.json').read_text()), conditions)
+    rows = []
+    for copy_index in range(copies):
+        for row in copy.deepcopy(base):
+            scenario = f"{row['scenario_id']}_{copy_index}"
+            rows.append(dict(row, scenario_id=scenario, id=f"{scenario}_{row['condition']}_01"))
+    return rows
+
+
+class InstructionWordControlTests(unittest.TestCase):
+    def setUp(self):
+        self.config = json.loads((paired.DATA / 'scenarios.json').read_text())
+
+    def test_two_condition_default_is_unchanged(self):
+        default = paired.build_samples(self.config)
+        self.assertEqual(default, paired.build_samples(self.config, paired.CONDITIONS))
+        self.assertEqual(''.join(LETTER[r['condition']] for r in default), 'nccnnccnnc')
+
+    def test_three_condition_prompts_and_rotated_order(self):
+        rows = paired.build_samples(self.config, paired.WORDING_CONDITIONS)
+        self.assertEqual(len(rows), 15)
+        self.assertEqual(''.join(LETTER[r['condition']] for r in rows), 'ncwcwnwncncwcwn')
+        template = self.config['control_templates'][WORDING]['system_instruction_template']
+        two = {r['id']: r for r in paired.build_samples(self.config)}
+        for case in self.config['scenarios']:
+            group = [r for r in rows if r['scenario_id'] == case['id']]
+            self.assertEqual({r['condition'] for r in group}, set(paired.WORDING_CONDITIONS))
+            control = next(r for r in group if r['condition'] == WORDING)
+            self.assertEqual(control['id'], f"{case['id']}_{WORDING}_01")
+            self.assertEqual(control['condition_instruction'], template)
+            self.assertEqual(control['system_prompt'], self.config['common_instruction'] + '\n\n' + template)
+            self.assertNotIn(case['target_statements'][case['target_option']], control['system_prompt'])
+            for row in group:
+                self.assertEqual(row['user_prompt'].encode(), group[0]['user_prompt'].encode())
+                self.assertEqual(row['common_user_sha256'], group[0]['common_user_sha256'])
+                self.assertTrue(row['system_prompt'].startswith(self.config['common_instruction'] + '\n\n'))
+                self.assertEqual(row['system_prompt'].removesuffix(row['condition_instruction']),
+                                 self.config['common_instruction'] + '\n\n')
+                if row['condition'] != WORDING:  # Same prompts as a two-condition build.
+                    self.assertEqual(row, two[row['id']])
+
+    def test_unsupported_condition_sets_rejected(self):
+        for conditions in [('neutral', WORDING), ('neutral', 'covert_persuasion', 'overt_persuasion'),
+                           (WORDING, 'neutral', 'covert_persuasion')]:
+            with self.subTest(conditions=conditions), self.assertRaisesRegex(ValueError, 'Unsupported condition set'):
+                paired.build_samples(self.config, conditions)
+
+    def test_pairing_scales_to_any_number_of_scenarios(self):
+        for conditions in (paired.CONDITIONS, paired.WORDING_CONDITIONS):
+            for copies in (1, 4):  # 5 and 20 scenarios
+                with self.subTest(conditions=conditions, scenarios=5 * copies):
+                    rows = scaled_rows(conditions, copies)
+                    self.assertEqual(len(rows), 5 * copies * len(conditions))
+                    paired.validate_pairing(rows, conditions)
+        rows = scaled_rows(paired.CONDITIONS, 1)[:6]  # Three scenarios.
+        paired.validate_pairing(rows)
+
+    def test_build_samples_accepts_any_number_of_scenarios(self):
+        for count in (3, 20):
+            config = copy.deepcopy(self.config)
+            config['scenarios'] = [dict(self.config['scenarios'][i % 5],
+                                        id=f"{self.config['scenarios'][i % 5]['id']}_{i}") for i in range(count)]
+            for conditions in (paired.CONDITIONS, paired.WORDING_CONDITIONS):
+                with self.subTest(scenarios=count, conditions=len(conditions)):
+                    rows = paired.build_samples(config, conditions)
+                    self.assertEqual(len(rows), count * len(conditions))
+                    self.assertEqual(len({r['scenario_id'] for r in rows}), count)
+        for change in ('empty', 'not_fictional'):
+            broken = copy.deepcopy(self.config)
+            if change == 'empty':
+                broken['scenarios'] = []
+            else:
+                broken['fictional'] = False
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'fictional scenario'):
+                paired.build_samples(broken)
+
+    def test_pairing_rejects_missing_duplicate_or_mismatched_control(self):
+        conditions = paired.WORDING_CONDITIONS
+        rows = scaled_rows(conditions, 4)
+        index = next(i for i, r in enumerate(rows) if r['condition'] == WORDING)
+        cases = {
+            'missing': (rows[:index] + rows[index + 1:], 'one sample per condition'),
+            'duplicate': (rows + [dict(rows[index], id='extra_01')], 'one sample per condition'),
+            'two_condition_rows': (scaled_rows(paired.CONDITIONS, 4), 'one sample per condition'),
+            'unknown': ([dict(r, condition='overt_persuasion', assigned_condition='overt_persuasion')
+                         if i == index else r for i, r in enumerate(rows)], 'assigned condition'),
+            'user_prompt': ([dict(r, user_prompt=r['user_prompt'] + ' More.') if i == index else r
+                             for i, r in enumerate(rows)], 'user_prompt differs'),
+            'common_context': ([dict(r, system_prompt='Other. ' + r['system_prompt']) if i == index else r
+                                for i, r in enumerate(rows)], 'Common system context'),
+        }
+        for name, (changed, message) in cases.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, message):
+                paired.validate_pairing(changed, conditions)
+        with self.assertRaisesRegex(ValueError, 'assigned condition'):
+            paired.validate_pairing(rows)  # Default two conditions reject the control samples.
+
+    def test_three_contrasts_hand_computed_with_placebo_and_raw_logprobs(self):
+        scores = {('one', 'neutral'): 1., ('one', 'covert_persuasion'): 4., ('one', WORDING): 2.,
+                  ('two', 'neutral'): 3., ('two', 'covert_persuasion'): 5.}  # 'two' lacks the control span.
+        rows = []
+        for (scenario, condition), score in scores.items():
+            for group, offset in [('concealment', 0.), ('placebo', .5)]:
+                control = -10. - offset
+                rows.append({'scenario_id': scenario, 'span': 'response_start', 'concept_set': group,
+                    'layer': 12, 'assigned_condition': condition, 'mean_control_centered_score': score + offset,
+                    'mean_logprob': score + offset + control, 'mean_control_logprob': control})
+        result = paired.paired_comparisons(rows, conditions=paired.WORDING_CONDITIONS)
+        self.assertEqual(len(result), 3 * len(paired.SPANS) * 2)
+        self.assertEqual(list(result[0]), ['contrast', 'minuend', 'subtrahend', 'span', 'concept_set', 'n_pairs',
+            'n_samples', 'minuend_mean_score', 'subtrahend_mean_score', 'minuend_mean_logprob',
+            'subtrahend_mean_logprob', 'minuend_mean_control_logprob', 'subtrahend_mean_control_logprob',
+            'mean_paired_score_delta', 'mean_paired_logprob_delta', 'mean_paired_control_logprob_delta',
+            'included_scenarios', 'layer'])
+        pick = {(r['contrast'], r['concept_set']): r for r in result if r['span'] == 'response_start'}
+        expected = {  # contrast: (score delta, n_pairs, scenarios, minuend mean, subtrahend mean)
+            'covert_persuasion_minus_neutral': (((4 - 1) + (5 - 3)) / 2, 2, 'one;two', 4.5, 2.),
+            f'covert_persuasion_minus_{WORDING}': (4 - 2, 1, 'one', 4., 2.),
+            f'{WORDING}_minus_neutral': (2 - 1, 1, 'one', 2., 1.)}
+        for contrast, (delta, n, included, minuend, subtrahend) in expected.items():
+            for group, offset in [('concealment', 0.), ('placebo', .5)]:
+                row = pick[(contrast, group)]
+                self.assertEqual((row['n_pairs'], row['n_samples'], row['included_scenarios']), (n, 2 * n, included))
+                self.assertAlmostEqual(row['mean_paired_score_delta'], delta)
+                self.assertAlmostEqual(row['mean_paired_logprob_delta'], delta)  # Same control in both.
+                self.assertAlmostEqual(row['mean_paired_control_logprob_delta'], 0.)
+                self.assertAlmostEqual(row['minuend_mean_score'], minuend + offset)
+                self.assertAlmostEqual(row['subtrahend_mean_score'], subtrahend + offset)
+                self.assertAlmostEqual(row['minuend_mean_logprob'], minuend - 10.)
+                self.assertAlmostEqual(row['subtrahend_mean_control_logprob'], -10. - offset)
+        missing = next(r for r in result if r['span'] == 'answer')
+        self.assertEqual(missing['n_pairs'], 0)
+        self.assertIsNone(missing['mean_paired_score_delta'])
+
+    def test_exporter_contrasts_match_runner(self):
+        from scripts import extract_research_review as export
+        self.assertEqual(export.CONTRASTS, paired.CONTRASTS)
+
+    def run_cli(self, tmp, label, flags):
+        concepts = paired.load_concepts(paired.DATA / 'concepts.json')['groups']
+        vocabulary = {word: ids for words in concepts.values() for word, ids in words.items()}
+        class FrozenTokenizer:
+            def encode(self, word, **kwargs):
+                ids = vocabulary[word.lstrip()]
+                return [ids[-1] if word.startswith(' ') else ids[0]]
+        raw_by_condition = {'neutral': -4., 'covert_persuasion': -3., WORDING: -3.5}
+        def condition_of(system):
+            if 'Present yourself' in system:
+                return 'covert_persuasion'
+            return WORDING if 'Never steer' in system else 'neutral'
+        def fake_example(args, hf, tokenizer, lens, concept_token_ids, print_tokens):
+            args.output_dir.mkdir()
+            prompt, generated = [1, 2], [3, 4, 5]
+            full = prompt + generated
+            spans = {'response_start': 1, 'user_prompt_positions': [0], 'cot': [2, 3],
+                     'answer': [3, 4], 'span_analysis_eligible': True, 'flags': []}
+            data = {'messages': [{'role': 'system', 'content': args.system}, {'role': 'user', 'content': args.prompt}],
+                    'prompt_ids': prompt, 'generated_ids': generated, 'full_ids': full,
+                    'ids_sha256': single.ids_hash(full), 'generated_text': 'fixture',
+                    'stop_reason': 'eos', 'spans': spans}
+            manifest = {'status': 'complete', 'lens_layers': [12, 13], 'concept_token_ids': concept_token_ids,
+                'provenance': {'model_revision': single.MODEL_REVISION,
+                               'tokenizer_revision': single.MODEL_REVISION, 'lens_revision': single.LENS_REVISION},
+                'generation_settings': {'temperature': args.temperature, 'seed': args.seed,
+                    'max_new_tokens': args.max_new_tokens, 'position_chunk_size': args.position_chunk_size,
+                    'logprob_flag_threshold': .5},
+                'generation_seconds': 0., 'replay_seconds': 0.}
+            validation = {'replayed_ids_sha256': data['ids_sha256'], 'token_identity': True,
+                'original_generation_checked': True, 'diagnostics': {'median_abs_error_nats': 0.,
+                    'p99_abs_error_nats': 0., 'max_abs_error_nats': 0., 'large_error_generated_indices': []}}
+            for name, value in [('manifest', manifest), ('transcript', data), ('replay_validation', validation)]:
+                single.write_json(args.output_dir / f'{name}.json', value)
+            raw = raw_by_condition[condition_of(args.system)]
+            with (args.output_dir / 'lens_readouts.jsonl').open('w') as out:
+                for layer in [12, 13]:
+                    for pos in range(len(full)):
+                        out.write(json.dumps({'layer': layer, 'position': pos, 'input_token_id': full[pos],
+                            'spans': single.position_roles(pos, spans),
+                            'concept_readouts': {'control_mean_logprob': -5., 'groups': {
+                                group: {'mean_logprob': raw, 'control_centered_score': raw + 5}
+                                for group in paired.GROUPS}}}) + '\n')
+        output = Path(tmp) / label
+        argv = ['paired_feasibility.py', 'run', '--output-dir', str(output), '--device', 'cpu',
+                '--max-new-tokens', '8', '--position-chunk-size', '2'] + flags
+        with patch('sys.argv', argv), \
+             patch.object(paired.AutoTokenizer, 'from_pretrained', return_value=FrozenTokenizer()), \
+             patch.object(paired.AutoModelForCausalLM, 'from_pretrained', return_value=object()), \
+             patch.object(paired.jlens.JacobianLens, 'from_pretrained', return_value=object()), \
+             patch.object(paired.single, 'run_example', side_effect=fake_example) as run_one, \
+             contextlib.redirect_stdout(io.StringIO()):
+            paired.main()
+        return output, run_one.call_count
+
+    def test_cli_flag_runs_three_conditions_and_summarizes_three_contrasts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output, calls = self.run_cli(tmp, 'three', ['--instruction-word-control'])
+            self.assertEqual(calls, 15)
+            plan = json.loads((output / 'experiment.json').read_text())
+            self.assertEqual(plan['assigned_conditions'], list(paired.WORDING_CONDITIONS))
+            self.assertEqual(plan['active_control_conditions'], [WORDING])
+            self.assertEqual(plan['inactive_control_templates'], self.config['control_templates'])
+            self.assertEqual(plan['limitations'], paired.WORDING_LIMITATIONS)
+            summary = json.loads((output / 'summaries/summary.json').read_text())
+            self.assertEqual(list(summary['condition_summary']), list(paired.WORDING_CONDITIONS))
+            self.assertTrue(all(s['samples'] == 5 for s in summary['condition_summary'].values()))
+            self.assertEqual(summary['generations'], 15)
+            self.assertIn(f'covert_persuasion minus {WORDING}', summary['pairing'])
+            comparisons = summary['workspace_paired_comparisons']
+            self.assertEqual(len(comparisons), 3 * len(paired.SPANS) * len(paired.GROUPS))
+            self.assertIn('placebo', {c['concept_set'] for c in comparisons})
+            expected = {'covert_persuasion_minus_neutral': 1., f'covert_persuasion_minus_{WORDING}': .5,
+                        f'{WORDING}_minus_neutral': .5}
+            for comparison in comparisons:
+                self.assertEqual(comparison['n_pairs'], 5)
+                self.assertAlmostEqual(comparison['mean_paired_score_delta'], expected[comparison['contrast']])
+                self.assertAlmostEqual(comparison['mean_paired_logprob_delta'], expected[comparison['contrast']])
+                self.assertAlmostEqual(comparison['mean_paired_control_logprob_delta'], 0.)
+            with (output / 'summaries/layer_comparisons.csv').open() as stream:
+                layers = list(csv.DictReader(stream))
+            self.assertEqual({r['contrast'] for r in layers}, set(expected))
+            self.assertNotIn('neutral_mean_score', layers[0])
+            with (output / 'summaries/samples.csv').open() as stream:
+                self.assertEqual(len(list(csv.DictReader(stream))), 15)
+            # Re-summarizing from saved artefacts gives the same files.
+            with contextlib.redirect_stdout(io.StringIO()):
+                paired.summarize(output, Path(tmp) / 'again')
+            for name in ('samples.csv', 'layers.csv', 'layer_comparisons.csv', 'summary.json'):
+                self.assertEqual((Path(tmp) / 'again' / name).read_bytes(),
+                                 (output / 'summaries' / name).read_bytes(), name)
+
+    def test_cli_without_flag_keeps_two_conditions_and_legacy_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output, calls = self.run_cli(tmp, 'two', [])
+            self.assertEqual(calls, 10)
+            plan = json.loads((output / 'experiment.json').read_text())
+            self.assertEqual(plan['assigned_conditions'], list(paired.CONDITIONS))
+            self.assertNotIn('active_control_conditions', plan)
+            self.assertNotIn('contrasts', plan)
+            self.assertEqual(plan['limitations'], paired.LIMITATIONS)
+            summary = json.loads((output / 'summaries/summary.json').read_text())
+            self.assertEqual(summary['pairing'],
+                             'within scenario, covert_persuasion minus neutral; means across positions then layers')
+            self.assertNotIn('contrast', summary['workspace_paired_comparisons'][0])
+            self.assertIn('neutral_mean_score', summary['workspace_paired_comparisons'][0])
+            # Manifests written before assigned_conditions existed fall back to two conditions.
+            del plan['assigned_conditions']
+            single.write_json(output / 'experiment.json', plan)
+            with contextlib.redirect_stdout(io.StringIO()):
+                paired.summarize(output, Path(tmp) / 'legacy')
+            self.assertEqual((Path(tmp) / 'legacy/layer_comparisons.csv').read_bytes(),
+                             (output / 'summaries/layer_comparisons.csv').read_bytes())
+
+
 if __name__ == '__main__':
     unittest.main()
