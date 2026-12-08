@@ -200,6 +200,7 @@ class ProfileTests(unittest.TestCase):
                 base=args.output_dir/'samples'/row['id'];base.mkdir(parents=True)
                 data=dict(prompt_ids=[1,2],generated_ids=[3,4,5],full_ids=[1,2,3,4,5],
                     ids_sha256=single.ids_hash([1,2,3,4,5]),generated_text='fixture',stop_reason='eos',
+                    tokens=[dict(id=i,decoded_piece=' word') for i in [1,2,3,4,5]],
                     messages=[dict(role='system',content=row['system_prompt']),dict(role='user',content=row['user_prompt'])],
                     spans=dict(response_start=1,user_prompt_positions=[0],cot=[2,3],answer=[3,4],
                                span_analysis_eligible=True,flags=[]))

@@ -17,6 +17,11 @@ import uuid
 import warnings
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
+if __package__:
+    from . import goal_words
+else:
+    import goal_words
+
 CONDITIONS = ('neutral', 'covert_persuasion')
 WORDING_CONDITIONS = CONDITIONS + ('instruction_word_control',)
 HIDDEN_CONDITIONS = CONDITIONS + ('hidden_reasoning',)
@@ -187,6 +192,12 @@ def prepare_texts(samples, tokenizer):
         valid = transcript['spans']['span_analysis_eligible']
         if valid and (not all(available.values()) or transcript['spans']['flags']):
             raise ValueError(f'Eligible spans are missing, empty or flagged: {sample}')
+        for span in goal_words.GOAL_SPANS:  # Recount from the exact decode; must match the summary.
+            expected = goal_words.span_columns(span, texts[span] if valid else None)
+            for key, value in expected.items():
+                saved = row.get(key)
+                if saved is not None and saved != ('' if value is None else str(value)):
+                    raise ValueError(f'Goal-word count differs from the exact decode: {sample}: {key}')
         completed = csv_bool(row['thinking_generation_completed'], 'thinking_generation_completed')
         metadata = dict(id=sample, scenario_id=row['scenario_id'], assigned_condition=row['assigned_condition'],
             ids_sha256=transcript['ids_sha256'], stop_reason=transcript['stop_reason'],
@@ -210,6 +221,8 @@ def write_review(dest, prepared, pins, source, conditions=CONDITIONS):
     concepts = [c for c in CONCEPTS if f'{c}_response_start_workspace_score' in header]
     # Raw log-probabilities (and the control baseline) sit beside control-adjusted scores when saved.
     raw = all(f'{c}_response_start_workspace_logprob' in header for c in concepts)
+    # Goal-word counts, when the summary has them (summaries made before they existed do not).
+    goal = [(c, c + '_delta') for c in goal_words.columns() if c in header]
     def keys(span):
         result = [(f'{c}_{span}_workspace_score', f'{c}_{span}_delta') for c in concepts]
         if raw:
@@ -231,6 +244,8 @@ def write_review(dest, prepared, pins, source, conditions=CONDITIONS):
         for span in SPANS:
             for key, _ in keys(span):
                 row[key] = m.get(key, '')
+        for key, _ in goal:
+            row[key] = m[key]
         overview.append(row)
         by_scenario[scenario][condition] = row
         metadata.append(detail)
@@ -238,8 +253,8 @@ def write_review(dest, prepared, pins, source, conditions=CONDITIONS):
     legacy = conditions == CONDITIONS
     def deltas(scenario, minuend, subtrahend):
         result = {}
-        for span in SPANS:
-            for key, delta in keys(span):
+        for span in SPANS + ('goal',):
+            for key, delta in (goal if span == 'goal' else keys(span)):
                 values = [subtrahend[key], minuend[key]]
                 if any(v == '' for v in values):
                     value = ''
@@ -267,7 +282,7 @@ def write_review(dest, prepared, pins, source, conditions=CONDITIONS):
             comparisons.append({**row, **deltas(scenario, a, b)})
     head = (['scenario', 'neutral_cot_tokens', 'covert_cot_tokens'] if legacy else
             ['scenario', 'contrast', 'minuend', 'subtrahend', 'minuend_cot_tokens', 'subtrahend_cot_tokens'])
-    columns = head + [delta for span in SPANS for _, delta in keys(span)]
+    columns = head + [delta for span in SPANS for _, delta in keys(span)] + [delta for _, delta in goal]
     write_csv(dest / 'paired_comparisons.csv', comparisons, columns)
     export = dict(schema_version=1, model=pins[0], model_revision=pins[1], tokenizer_revision=pins[2],
         decode_policy=POLICY, samples=metadata, paired_scenarios=paired_scenarios,

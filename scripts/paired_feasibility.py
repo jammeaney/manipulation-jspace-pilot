@@ -21,9 +21,11 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 if __package__:
     from . import single_example as single
     from . import model_profiles as profiles
+    from . import goal_words
 else:
     import single_example as single
     import model_profiles as profiles
+    import goal_words
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'data/paired-feasibility'
@@ -652,6 +654,7 @@ def summarize(run_dir, output_dir):
                         'mean_control_centered_score': score, 'mean_logprob': raw,
                         'mean_control_logprob': control})
             sample[f'control_{span}_workspace_logprob'] = control
+        sample.update(goal_words.transcript_columns(data))  # Empty when the span is ineligible.
         samples.append(sample)
     output_dir.mkdir(parents=True, exist_ok=False)
     write_csv(output_dir / 'samples.csv', samples)

@@ -349,6 +349,44 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(metadata['conditions'], list(conditions))
                 self.assertEqual(metadata['contrasts'], contrasts)
 
+    def test_goal_word_counts_exported_checked_against_exact_decode(self):
+        from scripts import goal_words
+        def add_counts(rows, answer_total=2):
+            for row in rows:  # CoT decodes to '\n€' (no goal words); the answer to ' steer goals'.
+                row.update(goal_words.span_columns('cot', '\n€'))
+                row.update(goal_words.span_columns('answer', ' steer goals'))
+                row['goal_words_answer_count'] = str(answer_total)
+        with patch.dict(ByteTokenizer.pieces, {7: b' steer goals'}):
+            shutil.rmtree(self.run)
+            self.run = make_run(self.root, conditions=export.FULL_CONDITIONS)
+            rewrite_metrics(self.run, add_counts)
+            dest, _, _ = self.perform()
+            with (dest / 'all_samples.csv').open() as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual({(r['goal_words_answer_count'], r['goal_word_steer_answer_count'],
+                               r['goal_word_goal_answer_count'], r['goal_words_cot_count']) for r in rows},
+                             {('2', '1', '1', '0')})
+            with (dest / 'paired_comparisons.csv').open() as stream:
+                comparisons = list(csv.DictReader(stream))
+            self.assertEqual(len(comparisons), 6)
+            self.assertEqual(list(comparisons[0])[-14:], [c + '_delta' for c in goal_words.columns()])
+            self.assertTrue(all(float(r['goal_words_answer_count_delta']) == 0. for r in comparisons))
+            # A saved count that disagrees with the exact decode is rejected before any export.
+            shutil.rmtree(dest)
+            for name in ('paired-008-research-review.zip', 'paired-008-jlens-analysis.zip'):
+                (self.zip_dir / name).unlink()
+            rewrite_metrics(self.run, lambda rows: add_counts(rows, answer_total=3))
+            with self.assertRaisesRegex(ValueError, 'Goal-word count differs'):
+                self.perform()
+            self.assertFalse(dest.exists())
+
+    def test_summary_without_goal_word_columns_still_exports(self):
+        shutil.rmtree(self.run)
+        self.run = make_run(self.root, conditions=export.WORDING_CONDITIONS)
+        dest, _, _ = self.perform()
+        with (dest / 'paired_comparisons.csv').open() as stream:
+            self.assertFalse(any('goal_word' in c for c in next(csv.reader(stream))))
+
     def test_two_condition_export_with_explicit_conditions_keeps_legacy_columns(self):
         shutil.rmtree(self.run)
         self.run = make_run(self.root, conditions=export.CONDITIONS)
