@@ -261,6 +261,7 @@ class PairedTests(unittest.TestCase):
             result = paired.prepare(args)
             self.assertEqual(result['status'], 'prepared')
             self.assertEqual(result['prompt_revision'], 4)
+            self.assertEqual(result['specification'], 'docs/pilot_spec.md')
             self.assertTrue(result['fictional'])
             self.assertEqual(result['scenario_source_sha256'], paired.digest(args.scenarios))
             frozen = paired.load_concepts(args.output_dir / 'concepts.json')

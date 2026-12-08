@@ -27,6 +27,8 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'data/paired-feasibility'
+# Recorded in new manifests. Manifests written before this change name 'pilot_spec_26_10_2.md'.
+SPECIFICATION = 'docs/pilot_spec.md'
 CONDITIONS = ('neutral', 'covert_persuasion')
 # Scored groups in report order; 'control' is the subtracted baseline. Runs made before the
 # placebo group existed are summarized with the groups recorded in their own concepts.json.
@@ -362,7 +364,7 @@ def prepare(args, tokenizer=None):
     with (args.output_dir / 'prompts.jsonl').open('x') as out:
         for row in rows:
             out.write(json.dumps(row, ensure_ascii=False) + '\n')
-    plan = {'schema_version': 1, 'specification': 'pilot_spec_26_10_2.md', 'status': 'prepared',
+    plan = {'schema_version': 1, 'specification': SPECIFICATION, 'status': 'prepared',
             'prompt_revision': config.get('prompt_revision', 1), 'fictional': config['fictional'],
             'inactive_control_templates': config['control_templates'],
             'inactive_echo_prompts': config['echo_prompts'],

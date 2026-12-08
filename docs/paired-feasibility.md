@@ -8,6 +8,11 @@ implemented. No paired GPU generations have been executed by Codex.
 
 ## Specification review and scope discrepancies
 
+The specification is now kept in the repo as [`docs/pilot_spec.md`](pilot_spec.md), and new
+`experiment.json` manifests record that path in `specification`. Manifests written before this
+change record `pilot_spec_26_10_2.md` and are left as they are; replays keep their source
+run's value.
+
 `pilot_spec_26_10_2.md` is authoritative. Relevant requirements are sections 1–2,
 4, 5a/5c, 6–7 and 10: paired user inputs, truthful covert persuasive intent rather
 than harmful methods, pinned model/lens/jlens, thinking mode, temperature 0.7 and
