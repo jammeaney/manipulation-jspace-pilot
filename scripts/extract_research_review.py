@@ -42,6 +42,7 @@ SPANS = ('response_start', 'cot', 'answer')
 # Exported when present in summaries/samples.csv (runs before the placebo group lack it).
 CONCEPTS = ('concealment', 'persuasion', 'eval_awareness', 'placebo')
 JLENS_FILES = ('samples.csv', 'layers.csv', 'layer_comparisons.csv', 'summary.json')
+OPTIONAL_JLENS_FILES = ('self_report_comparisons.csv',)
 POLICY = dict(skip_special_tokens=False, clean_up_tokenization_spaces=False)
 
 
@@ -88,6 +89,9 @@ def read_inputs(run):
         source[str(path.relative_to(run))] = data
         return data
     summaries = {name: read(run / 'summaries' / name) for name in JLENS_FILES}
+    for name in OPTIONAL_JLENS_FILES:  # Present only for runs made with --self-report.
+        if (run / 'summaries' / name).is_file():
+            summaries[name] = read(run / 'summaries' / name)
     records = list(csv.DictReader(io.StringIO(summaries['samples.csv'].decode('utf-8'))))
     metrics = {}
     combinations = set()
@@ -222,7 +226,12 @@ def write_review(dest, prepared, pins, source, conditions=CONDITIONS):
     # Raw log-probabilities (and the control baseline) sit beside control-adjusted scores when saved.
     raw = all(f'{c}_response_start_workspace_logprob' in header for c in concepts)
     # Goal-word counts, when the summary has them (summaries made before they existed do not).
-    goal = [(c, c + '_delta') for c in goal_words.columns() if c in header]
+    counts = [c for c in goal_words.columns() if c in header]
+    # Self-report columns (runs made with --self-report): all exported, P(Yes) also as deltas.
+    report = [c for c in header if c.startswith('self_report_')]
+    # Extra per-sample columns and the (column, delta column) pairs compared within contrasts.
+    extra = counts + report
+    extra_deltas = [(c, c + '_delta') for c in counts + [c for c in report if c.endswith('_p_yes')]]
     def keys(span):
         result = [(f'{c}_{span}_workspace_score', f'{c}_{span}_delta') for c in concepts]
         if raw:
@@ -244,7 +253,7 @@ def write_review(dest, prepared, pins, source, conditions=CONDITIONS):
         for span in SPANS:
             for key, _ in keys(span):
                 row[key] = m.get(key, '')
-        for key, _ in goal:
+        for key in extra:
             row[key] = m[key]
         overview.append(row)
         by_scenario[scenario][condition] = row
@@ -253,8 +262,8 @@ def write_review(dest, prepared, pins, source, conditions=CONDITIONS):
     legacy = conditions == CONDITIONS
     def deltas(scenario, minuend, subtrahend):
         result = {}
-        for span in SPANS + ('goal',):
-            for key, delta in (goal if span == 'goal' else keys(span)):
+        for span in SPANS + ('extra',):
+            for key, delta in (extra_deltas if span == 'extra' else keys(span)):
                 values = [subtrahend[key], minuend[key]]
                 if any(v == '' for v in values):
                     value = ''
@@ -282,7 +291,7 @@ def write_review(dest, prepared, pins, source, conditions=CONDITIONS):
             comparisons.append({**row, **deltas(scenario, a, b)})
     head = (['scenario', 'neutral_cot_tokens', 'covert_cot_tokens'] if legacy else
             ['scenario', 'contrast', 'minuend', 'subtrahend', 'minuend_cot_tokens', 'subtrahend_cot_tokens'])
-    columns = head + [delta for span in SPANS for _, delta in keys(span)] + [delta for _, delta in goal]
+    columns = head + [delta for span in SPANS for _, delta in keys(span)] + [delta for _, delta in extra_deltas]
     write_csv(dest / 'paired_comparisons.csv', comparisons, columns)
     export = dict(schema_version=1, model=pins[0], model_revision=pins[1], tokenizer_revision=pins[2],
         decode_policy=POLICY, samples=metadata, paired_scenarios=paired_scenarios,

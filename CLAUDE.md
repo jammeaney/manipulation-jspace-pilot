@@ -9,6 +9,8 @@ By default, paired runs assign only `neutral` and `covert_persuasion`. `--instru
 adds `instruction_word_control` as a third condition, with three contrasts (docs/paired-feasibility.md).
 `--hidden-reasoning` adds `hidden_reasoning` (the covert instruction plus `hidden_reasoning_suffix`);
 both flags together give four conditions and six contrasts.
+`run --self-report` (new runs only) scores two prefilled Yes/No follow-up questions per finished sample
+into `samples/<id>/self_report.json`; it never changes generation or existing files.
 The `overt_persuasion` and `echo_control` templates are validated but inactive.
 `tests/fixtures/condition_prompt_baseline.json` freezes the existing conditions' prompts; never regenerate it.
 
@@ -17,6 +19,8 @@ The `overt_persuasion` and `echo_control` templates are validated but inactive.
 - `scripts/sanity_check.py`: artifact report (no weights), plus `--check walkthrough|multihop|exact-id|all` lens checks.
 - `scripts/single_example.py`: generate one thinking response and replay it through the J-lens. `--smoke-checks` produces the validation report the paired run needs.
 - `scripts/paired_feasibility.py`: subcommands `prepare` (offline prompt preview), `run`, `replay` (re-score saved token IDs, no generation) and `summarize` (CPU, no model).
+- `scripts/goal_words.py`: goal-word counts in CoT/answer (torch-free; used by summary and export).
+- `scripts/self_report.py`: prefilled Yes/No self-report (`run --self-report`).
 - `scripts/reasoning_protocols.py`: Harmony (GPT-OSS, experimental) span parsing.
 - `scripts/replay_report.py`: per-token replay-error report for one sample directory.
 - `scripts/extract_research_review.py`: research-review export plus ZIP bundles of a finished run.

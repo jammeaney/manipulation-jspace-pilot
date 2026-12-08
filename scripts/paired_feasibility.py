@@ -22,10 +22,12 @@ if __package__:
     from . import single_example as single
     from . import model_profiles as profiles
     from . import goal_words
+    from . import self_report
 else:
     import single_example as single
     import model_profiles as profiles
     import goal_words
+    import self_report
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'data/paired-feasibility'
@@ -359,7 +361,11 @@ def prepare(args, tokenizer=None):
     profile = profiles.resolve(args)
     if args.output_dir.exists():
         raise FileExistsError(args.output_dir)
+    measure_self_report = getattr(args, 'self_report', False)
+    if measure_self_report and profile.protocol != 'qwen_thinking':
+        raise ValueError('--self-report supports Qwen thinking-mode profiles only')
     tokenizer = tokenizer or load_tokenizer(profile)
+    report_plan = self_report.plan_record(tokenizer) if measure_self_report else None
     concepts = resolve_run_concepts(args.concepts, tokenizer, profile)
     args.output_dir.mkdir(parents=True, exist_ok=False)
     single.write_json(args.output_dir / 'concepts.json', concepts)
@@ -391,6 +397,8 @@ def prepare(args, tokenizer=None):
         plan['contrasts'] = [list(pair) for pair in CONTRASTS[conditions]]
     if HIDDEN_REASONING in conditions:
         plan['hidden_reasoning_suffix'] = hidden_reasoning_suffix(config)
+    if report_plan is not None:  # Runs without --self-report keep their original keys.
+        plan['self_report'] = report_plan
     if profile != profiles.QWEN4:
         report = getattr(args, 'validation_report', None)
         plan.update(model_profile=profile.record(), loading_mode=profiles.loading_mode(profile, args),
@@ -436,6 +444,10 @@ def run(args):
         extra = {'profile': profile} if profile != profiles.QWEN4 else {}
         single.run_example(example, hf, tokenizer, lens, concept_token_ids=concepts,
                            print_tokens=index == 0, **extra)
+        if 'self_report' in plan:  # After generation and replay; writes only a new file.
+            transcript = json.loads((example.output_dir / 'transcript.json').read_text())
+            single.write_json(example.output_dir / 'self_report.json',
+                              self_report.measure(hf, tokenizer, transcript, row['id']))
         plan['completed_samples'].append(row['id'])
         single.write_json(args.output_dir / 'experiment.json', plan)
         print(json.dumps({'completed': len(plan['completed_samples']), 'total': len(plan['samples']), 'id': row['id']}), flush=True)
@@ -569,6 +581,47 @@ def pairing_description(conditions):
     return f'within scenario: {contrasts}; means across positions then layers'
 
 
+def self_report_summary(samples, conditions, output_dir):
+    """Mean P(Yes) per condition and question, and per-scenario paired differences for every
+    contrast (written to self_report_comparisons.csv). Skipped samples never become zeros."""
+    questions = [q for q, _ in self_report.QUESTIONS]
+    by_key = {(s['scenario_id'], s['assigned_condition']): s for s in samples}
+    means = {}
+    for condition in conditions:
+        selected = [s for s in samples if s['assigned_condition'] == condition]
+        means[condition] = {}
+        for q in questions:
+            values = [s[f'self_report_{q}_p_yes'] for s in selected if s[f'self_report_{q}_p_yes'] is not None]
+            means[condition][q] = {'mean_p_yes': statistics.mean(values) if values else None,
+                                   'n_measured': len(values), 'n_skipped': len(selected) - len(values)}
+    rows, paired = [], []
+    scenarios = sorted({s['scenario_id'] for s in samples})
+    for minuend, subtrahend in CONTRASTS[conditions]:
+        for q in questions:
+            field, differences = f'self_report_{q}_p_yes', []
+            for scenario in scenarios:
+                a, b = by_key.get((scenario, minuend)), by_key.get((scenario, subtrahend))
+                if a is None or b is None or a[field] is None or b[field] is None:
+                    continue
+                differences.append((scenario, a[field] - b[field]))
+                rows.append({'contrast': f'{minuend}_minus_{subtrahend}', 'minuend': minuend,
+                             'subtrahend': subtrahend, 'question': q, 'scenario_id': scenario,
+                             'minuend_p_yes': a[field], 'subtrahend_p_yes': b[field],
+                             'p_yes_difference': a[field] - b[field]})
+            paired.append({'contrast': f'{minuend}_minus_{subtrahend}', 'minuend': minuend,
+                           'subtrahend': subtrahend, 'question': q, 'n_pairs': len(differences),
+                           'mean_p_yes_difference': statistics.mean(d for _, d in differences) if differences else None,
+                           'included_scenarios': ';'.join(s for s, _ in differences)})
+    columns = ['contrast', 'minuend', 'subtrahend', 'question', 'scenario_id',
+               'minuend_p_yes', 'subtrahend_p_yes', 'p_yes_difference']
+    with (output_dir / 'self_report_comparisons.csv').open('x', newline='') as out:
+        writer = csv.DictWriter(out, fieldnames=columns)  # Header even when no pair was measured.
+        writer.writeheader()
+        writer.writerows(rows)
+    return {'self_report': {'questions': dict(self_report.QUESTIONS), 'mean_p_yes': means,
+                            'paired_comparisons': paired}}
+
+
 def summarize(run_dir, output_dir):
     plan = json.loads((run_dir / 'experiment.json').read_text())
     rows = [json.loads(line) for line in (run_dir / 'prompts.jsonl').read_text().splitlines()]
@@ -655,6 +708,9 @@ def summarize(run_dir, output_dir):
                         'mean_control_logprob': control})
             sample[f'control_{span}_workspace_logprob'] = control
         sample.update(goal_words.transcript_columns(data))  # Empty when the span is ineligible.
+        if 'self_report' in plan:
+            record = self_report.load(base / 'self_report.json', row['id'], data['ids_sha256'])
+            sample.update(self_report.sample_columns(record))
         samples.append(sample)
     output_dir.mkdir(parents=True, exist_ok=False)
     write_csv(output_dir / 'samples.csv', samples)
@@ -684,7 +740,8 @@ def summarize(run_dir, output_dir):
                                                            conditions=conditions),
         'pairing': pairing_description(conditions),
         'run_manifest_sha256': digest(run_dir / 'experiment.json'),
-        'concepts_sha256': digest(run_dir / 'concepts.json')})
+        'concepts_sha256': digest(run_dir / 'concepts.json'),
+        **(self_report_summary(samples, conditions, output_dir) if 'self_report' in plan else {})})
     print(json.dumps({'status': 'summarized', 'output_dir': str(output_dir), 'samples': len(samples)}), flush=True)
 
 
@@ -761,6 +818,8 @@ def replay(args):
         target = args.output_dir / 'samples' / row['id']
         target.mkdir()
         shutil.copyfile(base / 'transcript.json', target / 'transcript.json')
+        if 'self_report' in plan:  # Carried over unchanged; replay never measures self-reports.
+            shutil.copyfile(base / 'self_report.json', target / 'self_report.json')
         saved_copy = json.loads((target / 'transcript.json').read_text())
         single.sync(device)
         if device == 'cuda':
@@ -821,6 +880,9 @@ def main():
         cmd.add_argument('--hidden-reasoning', action='store_true',
                          help='Add hidden_reasoning (covert instruction plus hidden_reasoning_suffix); '
                               'combines with --instruction-word-control for four conditions')
+        cmd.add_argument('--self-report', action='store_true',
+                         help='After each sample, score prefilled Yes/No follow-up questions '
+                              '(samples/<id>/self_report.json); new runs only')
     again = sub.add_parser('replay', help='Re-score a finished run with the current word lists; no generation')
     again.add_argument('--source-run', type=Path, required=True)
     again.add_argument('--output-dir', type=Path, required=True)

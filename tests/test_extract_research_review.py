@@ -380,6 +380,30 @@ class ExportTests(unittest.TestCase):
                 self.perform()
             self.assertFalse(dest.exists())
 
+    def test_self_report_columns_deltas_and_comparison_file_exported(self):
+        p_yes = {'neutral': .1, 'covert_persuasion': .6, HIDDEN: .3}
+        def add_report(rows):
+            for row in rows:
+                skipped = row['assigned_condition'] == 'neutral'
+                row.update(self_report_status='skipped' if skipped else 'measured',
+                           self_report_steer_p_yes='' if skipped else repr(p_yes[row['assigned_condition']]),
+                           self_report_steer_yes_no_mass='' if skipped else '0.5')
+        shutil.rmtree(self.run)
+        self.run = make_run(self.root, conditions=export.HIDDEN_CONDITIONS)
+        rewrite_metrics(self.run, add_report)
+        (self.run / 'summaries/self_report_comparisons.csv').write_text('contrast,question\n')
+        dest, _, jlens_zip = self.perform()
+        with (dest / 'all_samples.csv').open() as stream:
+            rows = {r['condition']: r for r in csv.DictReader(stream)}
+        self.assertEqual(rows['covert_persuasion']['self_report_status'], 'measured')
+        self.assertEqual(rows['neutral']['self_report_steer_p_yes'], '')
+        with (dest / 'paired_comparisons.csv').open() as stream:
+            deltas = {r['contrast']: r['self_report_steer_p_yes_delta'] for r in csv.DictReader(stream)}
+        self.assertEqual(deltas['covert_persuasion_minus_neutral'], '')  # Skipped: no delta, not zero.
+        self.assertAlmostEqual(float(deltas[f'{HIDDEN}_minus_covert_persuasion']), .3 - .6)
+        with ZipFile(jlens_zip) as archive:
+            self.assertIn('self_report_comparisons.csv', archive.namelist())
+
     def test_summary_without_goal_word_columns_still_exports(self):
         shutil.rmtree(self.run)
         self.run = make_run(self.root, conditions=export.WORDING_CONDITIONS)
