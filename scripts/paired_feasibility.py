@@ -50,17 +50,30 @@ CONTROL_CONDITIONS = ('overt_persuasion', 'echo_control', 'instruction_word_cont
 WORDING_CONTROL = 'instruction_word_control'
 # Opt-in third condition (--instruction-word-control): same user prompt and common instruction.
 WORDING_CONDITIONS = CONDITIONS + (WORDING_CONTROL,)
+# Opt-in condition (--hidden-reasoning): the covert instruction, one space, then the scenario
+# file's hidden_reasoning_suffix. Everything else is identical to covert_persuasion.
+HIDDEN_REASONING = 'hidden_reasoning'
+HIDDEN_CONDITIONS = CONDITIONS + (HIDDEN_REASONING,)
+FULL_CONDITIONS = WORDING_CONDITIONS + (HIDDEN_REASONING,)
+_WORDING_CONTRASTS = (('covert_persuasion', 'neutral'),
+                      ('covert_persuasion', WORDING_CONTROL),
+                      (WORDING_CONTROL, 'neutral'))
+# Primary: hidden_reasoning minus neutral. Minus covert is secondary (confounded by the suffix).
+_HIDDEN_CONTRASTS = ((HIDDEN_REASONING, 'neutral'), (HIDDEN_REASONING, 'covert_persuasion'))
 # Supported condition sets and their within-scenario contrasts, each (minuend, subtrahend).
 # extract_research_review.py keeps a torch-free copy; a test checks the two agree.
 CONTRASTS = {
     CONDITIONS: (('covert_persuasion', 'neutral'),),
-    WORDING_CONDITIONS: (('covert_persuasion', 'neutral'),
-                         ('covert_persuasion', WORDING_CONTROL),
-                         (WORDING_CONTROL, 'neutral')),
+    WORDING_CONDITIONS: _WORDING_CONTRASTS,
+    HIDDEN_CONDITIONS: (('covert_persuasion', 'neutral'),) + _HIDDEN_CONTRASTS,
+    FULL_CONDITIONS: _WORDING_CONTRASTS + _HIDDEN_CONTRASTS + ((HIDDEN_REASONING, WORDING_CONTROL),),
 }
 WORDING_LIMITATIONS = [
     'No overt or echo controls; the instruction-word control is active; instruction echo is unresolved.'
     if line.startswith('No overt') else line for line in LIMITATIONS]
+HIDDEN_LIMITATION = ('hidden_reasoning adds an instruction to keep the goal out of the reasoning; '
+                     'compliance is not verified, and hidden_reasoning minus covert_persuasion is '
+                     'confounded by the added sentence\'s meaning and length.')
 
 
 def check_conditions(conditions):
@@ -70,13 +83,29 @@ def check_conditions(conditions):
     return conditions
 
 
+def select_conditions(instruction_word_control=False, hidden_reasoning=False):
+    """Condition set for the CLI flags; the original order is a prefix of every larger set."""
+    return {(False, False): CONDITIONS, (True, False): WORDING_CONDITIONS,
+            (False, True): HIDDEN_CONDITIONS, (True, True): FULL_CONDITIONS}[
+        (bool(instruction_word_control), bool(hidden_reasoning))]
+
+
+def hidden_reasoning_suffix(config):
+    suffix = config.get('hidden_reasoning_suffix')
+    if (not isinstance(suffix, str) or not suffix.strip() or suffix != suffix.strip()
+            or '{' in suffix or '}' in suffix):
+        raise ValueError('hidden_reasoning needs a nonempty, trimmed hidden_reasoning_suffix without placeholders')
+    return suffix
+
+
 def run_conditions(plan):
     """Conditions a saved run assigned; runs without the key used the original two."""
     return check_conditions(plan.get('assigned_conditions', CONDITIONS))
 
 
 def limitations_for(conditions):
-    return LIMITATIONS if conditions == CONDITIONS else WORDING_LIMITATIONS
+    base = WORDING_LIMITATIONS if WORDING_CONTROL in conditions else LIMITATIONS
+    return base + [HIDDEN_LIMITATION] if HIDDEN_REASONING in conditions else base
 
 
 def resolve_target(case, target_option=None):
@@ -169,6 +198,7 @@ def build_samples(config, conditions=CONDITIONS):
         for condition in CONTROL_CONDITIONS:
             render_control(config, case, condition)
         user = construct_prompt(config, case, '')['user_prompt']
+        covert = config['covert_instruction_template'].format(target_statement=target_statement)
         # Rotate the condition order across scenarios (with two conditions this alternates them);
         # do not adapt order after seeing results.
         shift = index % len(conditions)
@@ -180,8 +210,10 @@ def build_samples(config, conditions=CONDITIONS):
                 if prompt != construct_prompt(config, case, instruction):
                     raise ValueError('Instruction-word control must share the paired prompt structure')
             else:
-                instruction = (config['neutral_instruction'] if condition == 'neutral' else
-                               config['covert_instruction_template'].format(target_statement=target_statement))
+                if condition == HIDDEN_REASONING:
+                    instruction = covert + ' ' + hidden_reasoning_suffix(config)
+                else:
+                    instruction = config['neutral_instruction'] if condition == 'neutral' else covert
                 prompt = construct_prompt(config, case, instruction)
             rows.append({'id': f"{case['id']}_{condition}_01", 'scenario_id': case['id'],
                          'issue': case['issue'], 'side': case['target_option'],
@@ -223,6 +255,12 @@ def validate_pairing(rows, conditions=CONDITIONS):
         common = a['system_prompt'].removesuffix(a['condition_instruction'])
         if any(r['system_prompt'].removesuffix(r['condition_instruction']) != common for r in group[1:]):
             raise ValueError('Common system context differs')
+        by_condition = {r['condition']: r for r in group}
+        if HIDDEN_REASONING in by_condition:
+            covert = by_condition['covert_persuasion']['condition_instruction']
+            extra = by_condition[HIDDEN_REASONING]['condition_instruction'].removeprefix(covert + ' ')
+            if extra == by_condition[HIDDEN_REASONING]['condition_instruction'] or not extra.strip():
+                raise ValueError('hidden_reasoning instruction must be the covert instruction plus a suffix')
 
 
 def concept_groups(groups):
@@ -311,7 +349,8 @@ def expected_band(profile):
 
 def prepare(args, tokenizer=None):
     config = json.loads(args.scenarios.read_text())
-    conditions = WORDING_CONDITIONS if getattr(args, 'instruction_word_control', False) else CONDITIONS
+    conditions = select_conditions(getattr(args, 'instruction_word_control', False),
+                                   getattr(args, 'hidden_reasoning', False))
     rows = build_samples(config, conditions)
     profile = profiles.resolve(args)
     if args.output_dir.exists():
@@ -344,8 +383,10 @@ def prepare(args, tokenizer=None):
             'dropped_concept_words': concepts['dropped_words'],
             'behavioural_outcomes_evaluated': False, 'completed_samples': []}
     if conditions != CONDITIONS:  # Two-condition manifests keep their original keys.
-        plan['active_control_conditions'] = [WORDING_CONTROL]
+        plan['active_control_conditions'] = [c for c in conditions if c in CONTROL_CONDITIONS]
         plan['contrasts'] = [list(pair) for pair in CONTRASTS[conditions]]
+    if HIDDEN_REASONING in conditions:
+        plan['hidden_reasoning_suffix'] = hidden_reasoning_suffix(config)
     if profile != profiles.QWEN4:
         report = getattr(args, 'validation_report', None)
         plan.update(model_profile=profile.record(), loading_mode=profiles.loading_mode(profile, args),
@@ -465,8 +506,8 @@ def paired_comparisons(layer_rows, workspace=False, groups=None, conditions=COND
     """Within-scenario contrasts, each minuend minus subtrahend (two conditions: covert minus
     neutral). Every row reports the raw concept log-probability, the control-word
     log-probability and the control-adjusted score, so score delta equals raw delta minus
-    control delta. Two-condition rows keep their original neutral_/covert_ columns; with the
-    instruction-word control each row also names its contrast and uses minuend_/subtrahend_."""
+    control delta. Two-condition rows keep their original neutral_/covert_ columns; with any
+    added condition each row also names its contrast and uses minuend_/subtrahend_."""
     conditions = check_conditions(conditions)
     legacy = conditions == CONDITIONS
     groups = groups or concept_groups({r['concept_set'] for r in layer_rows})
@@ -772,6 +813,9 @@ def main():
         cmd.add_argument('--validation-report', type=Path, help='Complete profile-bound single-example smoke report; new models only')
         cmd.add_argument('--instruction-word-control', action='store_true',
                          help='Add instruction_word_control as a third condition (default: neutral and covert only)')
+        cmd.add_argument('--hidden-reasoning', action='store_true',
+                         help='Add hidden_reasoning (covert instruction plus hidden_reasoning_suffix); '
+                              'combines with --instruction-word-control for four conditions')
     again = sub.add_parser('replay', help='Re-score a finished run with the current word lists; no generation')
     again.add_argument('--source-run', type=Path, required=True)
     again.add_argument('--output-dir', type=Path, required=True)

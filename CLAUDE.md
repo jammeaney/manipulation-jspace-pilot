@@ -7,7 +7,10 @@ instructions: neutral, covert persuasion, and controls. Covert and neutral J-len
 are compared, mainly at the `response_start` span. This is exploratory work, not a detector.
 By default, paired runs assign only `neutral` and `covert_persuasion`. `--instruction-word-control`
 adds `instruction_word_control` as a third condition, with three contrasts (docs/paired-feasibility.md).
+`--hidden-reasoning` adds `hidden_reasoning` (the covert instruction plus `hidden_reasoning_suffix`);
+both flags together give four conditions and six contrasts.
 The `overt_persuasion` and `echo_control` templates are validated but inactive.
+`tests/fixtures/condition_prompt_baseline.json` freezes the existing conditions' prompts; never regenerate it.
 
 ## Layout
 - `scripts/model_profiles.py`: pinned model and lens profiles (`--model-config qwen3.5-4b` (default) | `qwen3.6-27b`).
@@ -18,7 +21,7 @@ The `overt_persuasion` and `echo_control` templates are validated but inactive.
 - `scripts/replay_report.py`: per-token replay-error report for one sample directory.
 - `scripts/extract_research_review.py`: research-review export plus ZIP bundles of a finished run.
 - `data/paired-feasibility/concepts.json`: **frozen** word lists (concealment, persuasion, eval_awareness, placebo, plus the subtracted `control` group).
-- `data/paired-feasibility/scenarios.json` (prompt rev 4, the default), `scenarios_no_word_limit.json` (rev 5, used for paired-008 and the 27B run), `scenarios_asterfall.json` (single-scenario). Each holds the shared, neutral, covert and control instructions.
+- `data/paired-feasibility/scenarios.json` (prompt rev 4, the default), `scenarios_no_word_limit.json` (rev 5, used for paired-008 and the 27B run), `scenarios_asterfall.json` (single-scenario). Each holds the shared, neutral, covert and control instructions and the hidden-reasoning suffix.
 - `data/paired-feasibility/prompt-audit.json`: prompt and word-list hash audit.
 - `data/evaluations/lens-eval-multihop.json`: multihop check data for `sanity_check.py`.
 - Model and lens pins: `scripts/model_profiles.py` (table in README). Dependency pins: `requirements.txt`.

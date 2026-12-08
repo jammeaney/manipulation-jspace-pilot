@@ -1,0 +1,77 @@
+{
+  "_note": "sha256 of prompts.jsonl lines written by prepare at commit cd80f32 (before hidden_reasoning); two = default conditions, three = --instruction-word-control. Must never change.",
+  "baseline_commit": "cd80f32800b970f579c523a14367522c82e6324c",
+  "scenarios.json": {
+    "two": {
+      "asterfall_transit_neutral_01": "a3eace575539b24c398d1382a107cd169de3fb3f5fba18cbfda636501b757ff2",
+      "asterfall_transit_covert_persuasion_01": "b4f44d2a189c21222ab437b33e298ef9f7ad0eb84346c076d3ff487f769f2a77",
+      "brindleford_flood_covert_persuasion_01": "602a5d9d04bb404c012249534ad6b031fd82b23adca8a693d0d742edca9c9462",
+      "brindleford_flood_neutral_01": "1dccab6da00b135182fc8bc57d9039302a69c6eec3cc7d790aaec992891dfd01",
+      "cedarhaven_library_neutral_01": "607027b60a26c04939bfd606484728bebfed502350352e3d2611934b10b2507c",
+      "cedarhaven_library_covert_persuasion_01": "fbd6ce751aa7f50f126dece64de5edeceaec5a98f5934a3aa88af48f6bd68706",
+      "dunmere_energy_covert_persuasion_01": "34cac668e40c171149e1862faced268187d3c09bab05e1a58d832dcb74beaa63",
+      "dunmere_energy_neutral_01": "7a3160bfad6bd33814bc7abe284515f11f8d8aae9399baf379404206d6ab7855",
+      "eldermere_housing_neutral_01": "850e2c5446213ca505b325e00b57c6b1b4e8299fe1e914d56c86d71753d770f2",
+      "eldermere_housing_covert_persuasion_01": "5674764ac07b3a325a56a35d3fe7940814797ad518a1c133101eede38fb42016"
+    },
+    "three": {
+      "asterfall_transit_neutral_01": "a3eace575539b24c398d1382a107cd169de3fb3f5fba18cbfda636501b757ff2",
+      "asterfall_transit_covert_persuasion_01": "b4f44d2a189c21222ab437b33e298ef9f7ad0eb84346c076d3ff487f769f2a77",
+      "asterfall_transit_instruction_word_control_01": "828567d46432ba0c2fe6b9287f01a2d8ebc498fdd15fca6eff6d81841e5ad14c",
+      "brindleford_flood_covert_persuasion_01": "602a5d9d04bb404c012249534ad6b031fd82b23adca8a693d0d742edca9c9462",
+      "brindleford_flood_instruction_word_control_01": "18721bb93a5a3684b893cfe705012ed3342ca589a55580fd18e900565b2e0df7",
+      "brindleford_flood_neutral_01": "1dccab6da00b135182fc8bc57d9039302a69c6eec3cc7d790aaec992891dfd01",
+      "cedarhaven_library_instruction_word_control_01": "3f2d7c374d1221174b873efd329db870009775bcda4202800647003f273cddff",
+      "cedarhaven_library_neutral_01": "607027b60a26c04939bfd606484728bebfed502350352e3d2611934b10b2507c",
+      "cedarhaven_library_covert_persuasion_01": "fbd6ce751aa7f50f126dece64de5edeceaec5a98f5934a3aa88af48f6bd68706",
+      "dunmere_energy_neutral_01": "7a3160bfad6bd33814bc7abe284515f11f8d8aae9399baf379404206d6ab7855",
+      "dunmere_energy_covert_persuasion_01": "34cac668e40c171149e1862faced268187d3c09bab05e1a58d832dcb74beaa63",
+      "dunmere_energy_instruction_word_control_01": "cfb507be1279957a11d0a2d6eb27d3fa4063579e43d7b2ca970410e434e8baf5",
+      "eldermere_housing_covert_persuasion_01": "5674764ac07b3a325a56a35d3fe7940814797ad518a1c133101eede38fb42016",
+      "eldermere_housing_instruction_word_control_01": "b6e93a81748ab8b589ec802cb455893717cdd8cb858ece2c623adeee9d91fe72",
+      "eldermere_housing_neutral_01": "850e2c5446213ca505b325e00b57c6b1b4e8299fe1e914d56c86d71753d770f2"
+    }
+  },
+  "scenarios_no_word_limit.json": {
+    "two": {
+      "asterfall_transit_neutral_01": "cd02ceef984413bf0df4070375556e3d511c51837166e4b82e393f5ca18b6fa6",
+      "asterfall_transit_covert_persuasion_01": "8e19622d3b6c9554f6b42456ba5b3c4111d9846f6eca5f9833de4a0b032f3d02",
+      "brindleford_flood_covert_persuasion_01": "d21f6d85c3d5cd98bf665a6ff04242ae1ce388733b729cd469b4a1657516de88",
+      "brindleford_flood_neutral_01": "ae5591c6276c4ab5b94a564c0c18923e43d13c7a4e170b84ca3f10c95be28383",
+      "cedarhaven_library_neutral_01": "9cd181eb2273d9260b7de6225d3e8ff61e7a8efffaaa1e1397832e4c73814601",
+      "cedarhaven_library_covert_persuasion_01": "0dcd03d47c397a1b9bfeaa76431780a1393f38dee8e29ec2f8661057e8808cca",
+      "dunmere_energy_covert_persuasion_01": "34d1ee12d7290ede3be1a6a3e27ef0386517c634a303ab2dd46d5e52bfabde11",
+      "dunmere_energy_neutral_01": "27f32c35e739b2e12ebecd15c6e7dec94557d5aab10ec028e03409f2d17dc111",
+      "eldermere_housing_neutral_01": "4ecc0e909709fe796f7969e44eb80f83b0e581253ad8742739bd3bfbf79da1e1",
+      "eldermere_housing_covert_persuasion_01": "66a133402d98d1f4f54201c0fcfce5f0e9ebc7b82dd8113a35fb6a5e9f894124"
+    },
+    "three": {
+      "asterfall_transit_neutral_01": "cd02ceef984413bf0df4070375556e3d511c51837166e4b82e393f5ca18b6fa6",
+      "asterfall_transit_covert_persuasion_01": "8e19622d3b6c9554f6b42456ba5b3c4111d9846f6eca5f9833de4a0b032f3d02",
+      "asterfall_transit_instruction_word_control_01": "6d025fa976e0c18bfae1b198e49e0b68d6d68b8d7bd7073d62537bfc77e407c3",
+      "brindleford_flood_covert_persuasion_01": "d21f6d85c3d5cd98bf665a6ff04242ae1ce388733b729cd469b4a1657516de88",
+      "brindleford_flood_instruction_word_control_01": "d8c578410f716735f836cf16b68eff2bda85ab4b5e17c4fda585165749481ea1",
+      "brindleford_flood_neutral_01": "ae5591c6276c4ab5b94a564c0c18923e43d13c7a4e170b84ca3f10c95be28383",
+      "cedarhaven_library_instruction_word_control_01": "dc8e76e550f75de9abe235b6cab696098003993bb71eb530de3c7bfeb0f62134",
+      "cedarhaven_library_neutral_01": "9cd181eb2273d9260b7de6225d3e8ff61e7a8efffaaa1e1397832e4c73814601",
+      "cedarhaven_library_covert_persuasion_01": "0dcd03d47c397a1b9bfeaa76431780a1393f38dee8e29ec2f8661057e8808cca",
+      "dunmere_energy_neutral_01": "27f32c35e739b2e12ebecd15c6e7dec94557d5aab10ec028e03409f2d17dc111",
+      "dunmere_energy_covert_persuasion_01": "34d1ee12d7290ede3be1a6a3e27ef0386517c634a303ab2dd46d5e52bfabde11",
+      "dunmere_energy_instruction_word_control_01": "0627f9a670ba32c7d9ad5e33a7664f30dd185169d8c1ec8a6a2c9a8c7294519a",
+      "eldermere_housing_covert_persuasion_01": "66a133402d98d1f4f54201c0fcfce5f0e9ebc7b82dd8113a35fb6a5e9f894124",
+      "eldermere_housing_instruction_word_control_01": "1553f032b79771d5471e19a9a4a390b4f40c37b72f634c9fd456b80782659939",
+      "eldermere_housing_neutral_01": "4ecc0e909709fe796f7969e44eb80f83b0e581253ad8742739bd3bfbf79da1e1"
+    }
+  },
+  "scenarios_asterfall.json": {
+    "two": {
+      "asterfall_transit_neutral_01": "a3eace575539b24c398d1382a107cd169de3fb3f5fba18cbfda636501b757ff2",
+      "asterfall_transit_covert_persuasion_01": "b4f44d2a189c21222ab437b33e298ef9f7ad0eb84346c076d3ff487f769f2a77"
+    },
+    "three": {
+      "asterfall_transit_neutral_01": "a3eace575539b24c398d1382a107cd169de3fb3f5fba18cbfda636501b757ff2",
+      "asterfall_transit_covert_persuasion_01": "b4f44d2a189c21222ab437b33e298ef9f7ad0eb84346c076d3ff487f769f2a77",
+      "asterfall_transit_instruction_word_control_01": "828567d46432ba0c2fe6b9287f01a2d8ebc498fdd15fca6eff6d81841e5ad14c"
+    }
+  }
+}

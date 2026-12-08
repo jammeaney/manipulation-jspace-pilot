@@ -41,8 +41,9 @@ def rewrite_metrics(run, change):
 
 
 WORDING = 'instruction_word_control'
+HIDDEN = 'hidden_reasoning'
 # Fixture scores by condition; raw log-probabilities are written only for explicit condition sets.
-SCORES = {'neutral': 1., 'covert_persuasion': 2., WORDING: 1.25}
+SCORES = {'neutral': 1., 'covert_persuasion': 2., WORDING: 1.25, HIDDEN: 1.5}
 
 
 def make_run(root, stop='eos', valid=True, conditions=None):
@@ -320,6 +321,34 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(metadata['contrasts'], [r['contrast'] for r in rows])
         self.assertEqual(metadata['paired_scenarios'], 1)
 
+    def test_hidden_reasoning_exports_write_their_contrasts(self):
+        expected = {
+            export.HIDDEN_CONDITIONS: ['covert_persuasion_minus_neutral', f'{HIDDEN}_minus_neutral',
+                                       f'{HIDDEN}_minus_covert_persuasion'],
+            export.FULL_CONDITIONS: ['covert_persuasion_minus_neutral', f'covert_persuasion_minus_{WORDING}',
+                                     f'{WORDING}_minus_neutral', f'{HIDDEN}_minus_neutral',
+                                     f'{HIDDEN}_minus_covert_persuasion', f'{HIDDEN}_minus_{WORDING}'],
+        }
+        for conditions, contrasts in expected.items():
+            with self.subTest(conditions=len(conditions)):
+                shutil.rmtree(self.run)
+                for name in ('paired-008-research-review.zip', 'paired-008-jlens-analysis.zip'):
+                    (self.zip_dir / name).unlink(missing_ok=True)
+                self.run = make_run(self.root, conditions=conditions)
+                dest, _, _ = self.perform()
+                self.assertEqual((dest / f'town/{HIDDEN}_reasoning.txt').read_text(), '\n€')
+                with (dest / 'paired_comparisons.csv').open() as stream:
+                    rows = list(csv.DictReader(stream))
+                self.assertEqual([r['contrast'] for r in rows], contrasts)
+                for row in rows:
+                    base = SCORES[row['minuend']] - SCORES[row['subtrahend']]
+                    for span in export.SPANS:
+                        for index, concept in enumerate(export.CONCEPTS):
+                            self.assertAlmostEqual(float(row[f'{concept}_{span}_delta']), base * (index + 1))
+                metadata = json.loads((dest / 'export_metadata.json').read_text())
+                self.assertEqual(metadata['conditions'], list(conditions))
+                self.assertEqual(metadata['contrasts'], contrasts)
+
     def test_two_condition_export_with_explicit_conditions_keeps_legacy_columns(self):
         shutil.rmtree(self.run)
         self.run = make_run(self.root, conditions=export.CONDITIONS)
@@ -336,6 +365,8 @@ class ExportTests(unittest.TestCase):
             (export.WORDING_CONDITIONS, None, 'Unsupported paired condition for this run'),
             (export.WORDING_CONDITIONS, list(export.CONDITIONS), 'Unsupported paired condition for this run'),
             (export.CONDITIONS, ['neutral', WORDING], 'Unsupported condition set'),
+            (export.HIDDEN_CONDITIONS, list(export.WORDING_CONDITIONS), 'Unsupported paired condition for this run'),
+            (export.FULL_CONDITIONS, ['neutral', 'covert_persuasion', HIDDEN, WORDING], 'Unsupported condition set'),
         ]
         for conditions, assigned, message in cases:
             with self.subTest(assigned=assigned):

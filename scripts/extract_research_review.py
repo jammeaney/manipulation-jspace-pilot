@@ -19,13 +19,20 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 CONDITIONS = ('neutral', 'covert_persuasion')
 WORDING_CONDITIONS = CONDITIONS + ('instruction_word_control',)
+HIDDEN_CONDITIONS = CONDITIONS + ('hidden_reasoning',)
+FULL_CONDITIONS = WORDING_CONDITIONS + ('hidden_reasoning',)
+_WORDING_CONTRASTS = (('covert_persuasion', 'neutral'),
+                      ('covert_persuasion', 'instruction_word_control'),
+                      ('instruction_word_control', 'neutral'))
+_HIDDEN_CONTRASTS = (('hidden_reasoning', 'neutral'), ('hidden_reasoning', 'covert_persuasion'))
 # Torch-free copy of paired_feasibility.CONTRASTS (a test checks they agree): (minuend, subtrahend).
 CONTRASTS = {
     CONDITIONS: (('covert_persuasion', 'neutral'),),
-    WORDING_CONDITIONS: (('covert_persuasion', 'neutral'),
-                         ('covert_persuasion', 'instruction_word_control'),
-                         ('instruction_word_control', 'neutral')),
+    WORDING_CONDITIONS: _WORDING_CONTRASTS,
+    HIDDEN_CONDITIONS: (('covert_persuasion', 'neutral'),) + _HIDDEN_CONTRASTS,
+    FULL_CONDITIONS: _WORDING_CONTRASTS + _HIDDEN_CONTRASTS + (('hidden_reasoning', 'instruction_word_control'),),
 }
+ALL_CONDITIONS = FULL_CONDITIONS
 SPANS = ('response_start', 'cot', 'answer')
 # Exported when present in summaries/samples.csv (runs before the placebo group lack it).
 CONCEPTS = ('concealment', 'persuasion', 'eval_awareness', 'placebo')
@@ -95,7 +102,7 @@ def read_inputs(run):
         if sample in metrics:
             raise ValueError(f'Duplicate sample ID in summaries/samples.csv: {sample}')
         scenario, condition = safe_id(row['scenario_id']), safe_id(row['assigned_condition'])
-        if condition not in WORDING_CONDITIONS:
+        if condition not in ALL_CONDITIONS:
             raise ValueError(f'Unsupported paired condition: {condition}')
         key = scenario, condition
         if key in combinations:
